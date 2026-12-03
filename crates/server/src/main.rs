@@ -26,9 +26,9 @@ use solver::{
 
 type ApiError = (StatusCode, String);
 
+mod hands;
 mod multiway_api;
 mod rangelab;
-mod studylab;
 mod sweep;
 mod version;
 mod why;
@@ -5577,8 +5577,8 @@ async fn main() {
         )
         .nest_service("/docs", tower_http::services::ServeDir::new("docs"))
         .merge(multiway_api::routes())
-        // read-only historical study snapshots (GET only; see studylab.rs)
-        .merge(studylab::routes())
+        // Study Lab hand tracker (see hands/mod.rs)
+        .merge(hands::routes())
         .fallback_service(serve_dir)
         .layer(axum::middleware::map_response(no_cache))
         .with_state(state);

@@ -45,7 +45,7 @@ export function normalizeError(e) {
   return new Error(summarize(String(e)) || 'unknown error');
 }
 
-async function req(method, url, body) {
+export async function req(method, url, body) {
   const opts = { method, headers: {} };
   if (body !== undefined) {
     opts.headers['Content-Type'] = 'application/json';

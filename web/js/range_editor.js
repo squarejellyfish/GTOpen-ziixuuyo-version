@@ -7,6 +7,13 @@ import { paintCellText } from './cell_text.js';
 // the editor's orange (the middle of the gradient in app.css), for the text colour
 const FILL = { fillColor: '#ec8c29' };
 
+/** Setup keeps an applied exact range while its grid is untouched: the grid
+ *  (f32, 3-decimal text) would round 1e-7 weights to zero. Any grid edit
+ *  changes the grid text and the edited grid wins. */
+export function exactRangeText(exact, gridText) {
+  return exact && exact.gridText === gridText ? exact.text : gridText;
+}
+
 export class RangeEditor {
   constructor(matrixEl, opts) {
     this.el = matrixEl;

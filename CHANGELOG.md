@@ -2,6 +2,18 @@
 
 What changed in GTOpen, newest first, in plain words. The version you are running shows at the right end of the app's top bar.
 
+## 1.19.0 - 2026-12-03
+
+- The **Study Lab** is now a hand tracker. Upload your GGPoker hand histories (one file or a whole folder) and see every hand in a table you can sort and filter by date, position and pot type.
+- Tag hands with a colour and a note. Select several to tag or delete them together.
+- GTOpen is shared? Every upload now asks who is uploading. Add your name once, then filter the hands, files and results by uploader.
+- Click a hand to see it street by street in a side panel, and press **Replay hand** to step through it at a table.
+- A **Results** chart shows your winnings in big blinds with an all-in EV line beside it.
+- Rush & Cash hands with a **Cash Drop** import too: the dropped money is counted in the pot.
+- Hands **run twice or three times** import too, and show every board.
+- The old Study Lab review of saved study sessions is gone. A range typed or pasted into Setup is still solved exactly as written.
+- Restart GTOpen after updating: the Study Lab needs the new server.
+
 ## 1.18.0 - 2026-12-03
 
 - New **Study Lab** section (top left, beside GTOPEN): review saved study sessions without changing anything. Pick a session and a hand to see the original screenshot, the action timeline, the review notes, both players' ranges and the saved strategy at every saved spot.

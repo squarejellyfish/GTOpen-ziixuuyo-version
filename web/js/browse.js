@@ -2,7 +2,7 @@
 // action frequencies, per-combo detail, EV and equity displays.
 
 import { cellInfo, cellCombos, comboIndex, cardToString, cardFromString,
-         rank, suit, RANKS, SUIT_GLYPH, SUITS } from './cards.js';
+         rank, suit, RANKS, SUIT_GLYPH, SUITS, cardChip, facedownChip } from './cards.js';
 import { api, toast } from './api.js';
 import { cleanPositions, positionLabel, samePositions } from './positions.js';
 import { placeGridTip } from './tip_place.js';
@@ -3954,7 +3954,7 @@ function fmt(x) {
   return x.toFixed(2);
 }
 
-export function computeActionColors(actions, pot) {
+function computeActionColors(actions, pot) {
   return actions.map(a => {
     if (a.kind === 'bet' || a.kind === 'raise') {
       return betShade(a.amount, pot);
@@ -3963,16 +3963,3 @@ export function computeActionColors(actions, pot) {
   });
 }
 
-export function cardChip(cs, cls = 'bcard') {
-  const d = document.createElement('div');
-  const r = cs[0], s = cs[1];
-  d.className = `${cls} cbg-${s}`;
-  d.innerHTML = `<span class="rank">${r}</span><span class="pip">${SUIT_GLYPH[s]}</span>`;
-  return d;
-}
-
-export function facedownChip(cls = 'bcard') {
-  const d = document.createElement('div');
-  d.className = `${cls} facedown`;
-  return d;
-}
