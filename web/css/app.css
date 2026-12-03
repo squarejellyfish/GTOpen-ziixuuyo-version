@@ -31,6 +31,10 @@
 * { box-sizing: border-box; margin: 0; padding: 0; }
 
 html, body { height: 100%; }
+/* tablets and unfolded foldables get the desktop page shrunk to fit
+   (js/viewport.js); a mobile browser would otherwise enlarge some of the text
+   on its own and break the layout */
+html.desktop-fit { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
 
 body {
   background:
@@ -73,9 +77,9 @@ b { font-weight: inherit; }
   color: var(--ink-faint); display: block; margin-top: 3px; text-transform: uppercase;
 }
 
-/* Spacing is a little tighter than it was with six tabs: "POSTFLOP SETUP &
-   SOLVE" is a long name, and the strip must not take more of the header than
-   before, or the tabs wrap onto two lines while a solve shows its progress. */
+/* Spacing is a little tighter than it was with six tabs: the names are long,
+   and when the strip does not fit beside the solve button, the status and the
+   version, the names wrap onto two lines. */
 #tabs { display: flex; gap: 2px; }
 .tab {
   font-family: var(--font-disp); font-weight: 600; font-size: 12px; letter-spacing: .1em;
@@ -87,6 +91,11 @@ b { font-weight: inherit; }
 .tab.active {
   color: var(--accent); border-color: var(--line2);
   background: var(--accent-soft);
+}
+/* Laptop-width windows: closer letters and less padding, so the four names
+   still fit on one line while a solve shows its progress (down to 1536px). */
+@media (max-width: 1600px) {
+  .tab { letter-spacing: .05em; padding: 6px 8px; }
 }
 
 /* right header cluster: solver controls sit WITH the status pill, away from
@@ -189,7 +198,7 @@ b { font-weight: inherit; }
 
 /* ------------------------------- layout ------------------------------- */
 
-.view { display: none; padding: 8px 12px 18px; max-width: 1760px; margin: 0 auto; }
+.view { display: none; padding: 6px 8px 14px; max-width: 1760px; margin: 0 auto; }
 .view.active { display: block; animation: rise .25s ease-out; }
 @keyframes rise { from { opacity: 0; transform: translateY(6px); } }
 
@@ -197,7 +206,7 @@ b { font-weight: inherit; }
   background: var(--panel);
   border: 1px solid var(--line);
   border-radius: 5px;
-  padding: 8px 10px;
+  padding: 6px 8px;
   box-shadow: 0 1px 0 rgba(255,255,255,.02) inset, 0 8px 24px rgba(0,0,0,.25);
 }
 
@@ -209,21 +218,21 @@ b { font-weight: inherit; }
 }
 .panel h2 .dim { text-transform: none; letter-spacing: 0; font-family: var(--font-body); font-weight: 400; }
 
-/* Postflop Setup & Solve: the spot in two columns (01 Ranges | 02 Board,
+/* Setup/Solve Postflop: the spot in two columns (01 Ranges | 02 Board,
    03 Pot & stack, 04 Bet sizing), then 05 Solve. On a wide window Solve is a
    third column, so the whole flow reads left to right without scrolling; on a
    narrower one it is a band under the other two (see the media queries). */
 .setup-grid {
-  display: grid; gap: 14px; align-items: start;
+  display: grid; gap: 10px; align-items: start;
   grid-template-columns: minmax(420px, 1fr) minmax(440px, 1.05fr) minmax(360px, .8fr);
 }
-.setup-details { display: grid; gap: 12px; min-width: 0; }
+.setup-details { display: grid; gap: 10px; min-width: 0; }
 .setup-heading { display: flex; justify-content: space-between; align-items: center;
-  gap: 16px; padding: 10px 2px 16px; }
+  gap: 16px; padding: 6px 2px 10px; }
 .setup-heading h1 { font: 600 18px var(--font-disp); color: var(--ink); }
 .setup-heading p { color: var(--ink-dim); font-size: 12px; margin-top: 5px; }
 .setup-format { font: 10px var(--font-data); color: var(--ink-faint); letter-spacing: .08em; }
-#view-setup .panel { padding: 14px; min-width: 0; }
+#view-setup .panel { padding: 12px; min-width: 0; }
 #view-setup .panel h2 { display: flex; align-items: center; flex-wrap: wrap; gap: 8px;
   margin-bottom: 12px; padding-bottom: 10px; }
 .setup-step { color: var(--accent); font-family: var(--font-data); letter-spacing: 0; }
@@ -361,6 +370,8 @@ textarea {
 .cell.selected { outline: 2px solid var(--accent); z-index: 3; }
 /* hands picked for the lock box, in the lock colour */
 .cell.picked { outline: 2px solid #f5c542; z-index: 3; }
+/* the hand the keyboard is on (Browse sets `keys` on the grid; a mouse press never shows this ring) */
+.matrix.keys .cell:focus { outline: 2px solid var(--accent); z-index: 4; }
 /* EXPLOIT shows every hand: the ones the solve rarely brings here are faded */
 .cell.rare .bars, .cell.rare .fill { opacity: .42 !important; }
 
@@ -372,24 +383,31 @@ textarea {
 .cell .bars { position: absolute; left: 0; right: 0; bottom: 0; height: 100%; display: flex; }
 .cell .bars div { height: 100%; }
 
-.cell .tag {
-  position: absolute; top: 3px; left: 5px;
-  font-family: var(--font-data); font-size: 14px; font-weight: 400;
-  color: var(--ink); text-shadow: 0 1px 3px rgba(0,0,0,.85);
-  letter-spacing: .02em;
-  pointer-events: none;
+/* The hand name and the number under it are plain black or plain white, no
+   outline and no shadow: web/js/cell_text.js picks, for each of the two,
+   whichever reads better on what the cell shows behind it (white is the start
+   value). Both boxes cover the whole cell, so that where the letters must
+   change colour part way (the name half on a bright bar, half on the dark
+   cell: class `split`) the colours line up with the cell's own bars. */
+.cell .tag, .cell .sub {
+  position: absolute; inset: 0;
+  font-family: var(--font-data); color: #fff;
+  white-space: nowrap; pointer-events: none;
+  background-repeat: no-repeat;
 }
+.cell .tag { padding: 3px 5px; font-size: 14px; font-weight: 400; letter-spacing: .02em; }
 .cell .sub {
-  position: absolute; bottom: 2px; right: 5px;
-  font-family: var(--font-data); font-size: 11px; font-weight: 400;
-  color: rgba(255,255,255,.9); text-shadow: 0 1px 3px rgba(0,0,0,.9);
-  pointer-events: none;
+  display: flex; align-items: flex-end; justify-content: flex-end;
+  padding: 2px 5px; font-size: 11px; font-weight: 500;
+}
+.cell .tag.split, .cell .sub.split {
+  color: transparent; -webkit-background-clip: text; background-clip: text;
 }
 /* Grayed-out cells (hand not in range, or zero reach at this node): recess the
    background instead of fading the whole cell, so the rank label stays legible.
    Bars/fill are already hidden (opacity 0) for these, so no content is revealed. */
 .cell.empty { background: #131313; }
-.cell.empty .tag { color: var(--ink-dim); text-shadow: 0 1px 2px rgba(0,0,0,.7); }
+.cell.empty .tag { color: #a8a8a8; }
 
 /* range weights use the range-editor orange */
 .matrix.editor .cell .fill { background: linear-gradient(180deg, #f89c3a, #e07d18); }
@@ -505,11 +523,14 @@ textarea {
 
 .browse-top {
   display: flex; align-items: center; gap: 14px; flex-wrap: wrap;
-  padding: 6px 0 10px;
+  padding: 4px 0 6px;
+  position: relative; z-index: 40; /* the trust the read box drops down from it */
 }
+/* with locks on it, the line stays in view while the page scrolls */
+.browse-top.has-locks { position: sticky; top: 77px; background: var(--bg); }
 
 /* action history bar */
-#history-wrap { display: flex; align-items: stretch; gap: 3px; padding: 6px 0 2px; }
+#history-wrap { display: flex; align-items: stretch; gap: 3px; padding: 2px 0 2px; }
 #history-bar {
   flex: 1; min-width: 0;
   display: flex; gap: 4px; align-items: stretch;
@@ -593,8 +614,8 @@ textarea {
 .vm-ico { width: 14px; text-align: center; font-size: 11px; opacity: .85; }
 .vm-sep { height: 1px; background: var(--line); margin: 4px 6px; }
 
-.browse-grid { display: grid; grid-template-columns: minmax(560px, 1.4fr) minmax(360px, 1fr); gap: 8px; align-items: start; }
-.matrix-panel { padding: 7px; }
+.browse-grid { display: grid; grid-template-columns: minmax(560px, 1.4fr) minmax(360px, 1fr); gap: 5px; align-items: start; }
+.matrix-panel { padding: 5px; }
 
 .legend { display: flex; gap: 12px; flex-wrap: wrap; margin-top: 7px; }
 .legend .key {
@@ -641,6 +662,53 @@ textarea {
 }
 .exploit-banner b { color: var(--ink); }
 
+/* WHY: the reasons behind a bet (web/js/why.js). The reason word sits bottom
+   left of a cell, under the bar it names. */
+.matrix.why .cell .sub { justify-content: flex-start; font-size: 10px; font-weight: 400; }
+.legend .why-key { color: var(--ink-dim); }
+.legend .why-key b { color: var(--ink); font-weight: 400; }
+.why-wait { display: inline-flex; align-items: center; gap: 9px; font-size: 11px; color: var(--ink-dim); }
+.why-wait b { color: var(--ink); font-weight: 400; font-family: var(--font-data); }
+.why-wait .info-dot { margin-left: 0; }
+.why-prog { display: inline-block; width: 120px; height: 4px; border-radius: 2px; background: var(--line2); overflow: hidden; }
+.why-prog i { display: block; height: 100%; background: var(--accent); transition: width .3s; }
+.why-msg { padding: 10px 4px; font-size: 11px; }
+.why-head { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 10px; margin: 2px 2px 8px; }
+.why-head b { font-family: var(--font-disp); font-size: 11px; letter-spacing: .14em; color: var(--ink); text-transform: uppercase; }
+.why-head span { font-family: var(--font-data); font-size: 10.5px; color: var(--ink-dim); }
+.why-head .info-dot { margin-left: 0; align-self: center; }
+.why-all { display: flex; height: 16px; border-radius: 3px; overflow: hidden; margin: 0 2px 4px; gap: 2px; }
+.why-all div {
+  display: flex; align-items: center; justify-content: center; overflow: hidden;
+  font: 600 10px var(--font-data); color: #fff; white-space: nowrap;
+}
+.why-sub { font-size: 10.5px; color: var(--ink-dim); margin: 0 2px 10px; }
+.why-row {
+  display: grid; grid-template-columns: 104px 44px 92px 1fr; gap: 10px; align-items: center;
+  padding: 6px 2px; border-top: 1px solid var(--line);
+}
+.why-row .n { font-size: 12px; color: var(--ink); }
+.why-row .n small { display: block; font: 10px var(--font-data); color: var(--ink-dim); margin-top: 1px; }
+.why-row .f { font: 600 12px var(--font-data); color: var(--ink); text-align: right; }
+.why-row .f small { display: block; font: 400 9px var(--font-data); color: var(--ink-dim); letter-spacing: .04em; }
+.why-row .b { display: flex; height: 12px; border-radius: 2px; overflow: hidden; background: #151515; }
+.why-row .t { font-size: 11.5px; line-height: 1.35; color: var(--ink); }
+.why-row .t em { font-style: normal; font-weight: 600; }
+.why-row .t .c { color: var(--ink-dim); }
+.why-row.quiet .n, .why-row.quiet .t { color: var(--ink-dim); }
+#hand-pop.why { width: 430px; padding: 9px 11px 10px; }
+.why-pop .ph { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; margin-bottom: 6px; }
+.why-pop .ph b { font: 600 14px var(--font-data); color: var(--ink); }
+.why-pop .ph span { font: 10px var(--font-data); color: var(--ink-dim); }
+.why-pop .pr { display: grid; grid-template-columns: 96px 44px 70px 1fr; gap: 8px; align-items: center; padding: 3px 0; font-size: 11.5px; }
+.why-pop .pr .l { color: var(--ink); }
+.why-pop .pr .v { font: 600 11.5px var(--font-data); text-align: right; color: var(--ink); }
+.why-pop .pr .v.cost { color: var(--ink-dim); }
+.why-pop .pr .bar { height: 9px; background: #151515; border-radius: 2px; overflow: hidden; }
+.why-pop .pr .bar i { display: block; height: 100%; }
+.why-pop .pr .w { color: var(--ink-dim); font-size: 11px; line-height: 1.3; }
+.why-pop .pf { margin-top: 6px; padding-top: 6px; border-top: 1px solid var(--line); font-size: 11px; color: var(--ink-dim); }
+
 /* combo detail */
 #combo-detail { max-height: 460px; overflow-y: auto; }
 .combo-row {
@@ -658,7 +726,7 @@ textarea {
 .combo-row.head .ro-sort.sorted { color: var(--accent); }
 
 /* hover hands panel */
-.browse-right { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.browse-right { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
 
 .hands-tabs { display: flex; align-items: center; gap: 2px; margin-bottom: 7px; border-bottom: 1px solid var(--line); padding-bottom: 5px; flex-wrap: wrap; }
 .htab {
@@ -710,6 +778,13 @@ textarea {
   font-size: 9px; line-height: 1.5; letter-spacing: .06em; text-transform: uppercase;
 }
 .hl-head .hl-f, .hl-head .hl-ev { font-weight: 400; opacity: .85; }
+/* EV / EQ view: one solid block in the grid cell's colour with the number
+   the grid shows. White letters as on the strategy tiles; on a bright colour
+   (class `ink`, see textOn in cell_text.js) plain black ones. */
+.htb-h.val.ink .hand-line { color: #000; text-shadow: none; }
+.hand-line.hv-main { font-size: 15px; font-weight: 600; }
+.htb-h.short .hand-line.hv-main { font-size: 13px; }
+.hand-line.hv-main .hv-num { flex: none; text-align: right; }
 .hand-tile .htb { display: flex; }
 .htb.flat {
   flex-direction: row; justify-content: space-between; align-items: center;
@@ -718,8 +793,8 @@ textarea {
 }
 
 /* flop reports */
-.reports-layout { display: grid; grid-template-columns: 286px minmax(0, 1fr); gap: 16px; align-items: start; }
-.rep-sidebar { position: sticky; top: 85px; max-height: calc(100vh - 103px); display: flex; flex-direction: column; padding: 12px; }
+.reports-layout { display: grid; grid-template-columns: 286px minmax(0, 1fr); gap: 10px; align-items: start; }
+.rep-sidebar { position: sticky; top: 83px; max-height: calc(100vh - 97px); display: flex; flex-direction: column; padding: 10px; }
 .rep-create { padding-bottom: 10px; border-bottom: 1px solid var(--line); }
 .rep-create > summary { cursor: pointer; color: var(--accent); font: 600 12px var(--font-disp); padding: 5px 0; }
 .rep-create h2 { display: none; }
@@ -739,7 +814,7 @@ textarea {
   letter-spacing: .22em; text-transform: uppercase; color: var(--ink-dim);
   margin-bottom: 6px; padding-bottom: 5px; border-bottom: 1px solid var(--line);
 }
-#rep-viewer { padding: 18px; min-width: 0; }
+#rep-viewer { padding: 14px; min-width: 0; }
 #rep-title { font: 600 18px var(--font-body); line-height: 1.4; overflow-wrap: anywhere; }
 #rep-context { margin: 6px 0 10px; color: var(--ink-dim); font-size: 12px; }
 .rep-settings { color: var(--ink-faint); margin-bottom: 10px; }
@@ -924,8 +999,16 @@ textarea {
 @media (prefers-reduced-motion: reduce) { .vlock-progress progress:indeterminate { animation: none; } }
 
 /* trust the read: the exploit dial under a villain profile lock (trust.js) */
-#trust-panel { background: var(--panel); border: 1px solid var(--line); border-radius: 6px;
-  padding: 8px 12px; margin: 0 0 10px; }
+/* It drops down from the model's chip in the LOCKS list, over the grid. */
+#trust-panel { background: var(--panel); border: 1px solid var(--line2); border-radius: 6px;
+  padding: 10px 12px; position: absolute; top: calc(100% - 4px); left: 0; z-index: 2;
+  width: 720px; max-width: 100%; box-shadow: 0 10px 30px rgba(0, 0, 0, .65); }
+#trust-panel .trust-readout { flex-basis: 100%; }
+#trust-panel .trust-chart svg { width: 100%; }
+.trust-close { margin-left: auto; background: none; border: 0; padding: 0 4px; cursor: pointer;
+  color: var(--ink-dim); font-size: 16px; line-height: 1; }
+.trust-close:hover, .trust-close:focus-visible { color: var(--ink); }
+.trust-evidence { font-size: 11px; line-height: 1.4; margin-top: 8px; }
 .trust-row { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 12px; font-size: 11px; }
 .trust-head { font-family: var(--font-data); font-size: 10px; letter-spacing: .08em; color: var(--ink-dim); }
 .trust-row input.trust-slider { width: 180px; flex: 0 0 180px; accent-color: var(--accent); }
@@ -950,7 +1033,6 @@ textarea {
 .trust-chart .tp { cursor: pointer; outline: none; }
 .trust-chart .tp:hover .th, .trust-chart .tp:focus-visible .th { fill: rgba(255, 255, 255, .05); }
 .trust-chart .ts { stroke: var(--line2); stroke-width: 1; stroke-dasharray: 2 3; }
-.trust-curve > summary { cursor: pointer; font-size: 10px; color: var(--ink-faint); margin-top: 6px; }
 .trust-table summary { cursor: pointer; font-size: 10px; color: var(--ink-faint); margin-top: 4px; }
 .trust-table table { border-collapse: collapse; font: 11px var(--font-data); margin-top: 4px; }
 .trust-table th, .trust-table td { padding: 2px 10px 2px 0; text-align: right; color: var(--ink-dim); }
@@ -981,6 +1063,7 @@ textarea {
 #hand-pop .hth .hl-head span { text-align: right; }
 #hand-pop .hth .hl-head .hl-ev { min-width: 26px; }
 #hand-pop .htb.flat { height: 30px; font-size: 10px; padding: 0 7px; }
+#hand-pop .hand-line.hv-main, #hand-pop .htb-h.short .hand-line.hv-main { font-size: 11px; gap: 10px; }
 
 .summary-row {
   display: flex; align-items: center; gap: 10px;
@@ -1051,13 +1134,13 @@ textarea {
 .matrix.browse .cell.pdim { opacity: .1; }
 
 /* Equity chart */
-#panel-eqchart { padding: 7px; }
-.eqchart-wrap { display: flex; gap: 8px; align-items: stretch; }
+#panel-eqchart { padding: 5px; }
+.eqchart-wrap { display: flex; gap: 5px; align-items: stretch; }
 #equity-chart {
   flex: 1; min-width: 0; height: 248px;
   background: var(--bg2); border: 1px solid var(--line); border-radius: 4px;
 }
-.eqchart-stats { display: flex; flex-direction: column; gap: 8px; width: 168px; flex-shrink: 0; }
+.eqchart-stats { display: flex; flex-direction: column; gap: 5px; width: 168px; flex-shrink: 0; }
 .eqstat { background: var(--bg2); border: 1px solid var(--line); border-radius: 4px; padding: 6px 8px; flex: 1; }
 .eqstat-head {
   display: flex; align-items: center; gap: 6px;
@@ -1099,13 +1182,17 @@ textarea {
   padding: 4px 0; border-radius: 2px;
 }
 
-/* the list of locks above the Browse grid */
+/* the list of locks, on the Browse page's HANDS OF line: it takes the room
+   left of the pot line, and chips that do not fit run onto a second line */
 .locks-bar {
   align-items: center; gap: 6px; flex-wrap: wrap;
-  position: sticky; top: 80px; z-index: 40;
-  margin: 6px 0 2px; padding: 5px 9px; font-size: 11px; color: var(--ink);
-  background: var(--panel); border: 1px solid var(--line2);
-  border-left: 3px solid #f5c542; border-radius: 4px;
+  flex: 1 1 0; min-width: min(100%, 420px);
+  font-size: 11px; color: var(--ink);
+}
+/* a narrower window has no room beside the view switches and the pot line:
+   there the locks take a line of their own under them */
+@media (max-width: 1560px) {
+  .locks-bar { order: 3; flex-basis: 100%; }
 }
 .lb-head {
   font-family: var(--font-disp); font-size: 10px; font-weight: 700;
@@ -1116,6 +1203,9 @@ textarea {
   border: 1px solid var(--line2); border-radius: 3px; background: var(--bg2);
 }
 .lb-chip.current { border-color: var(--accent); }
+/* a player model that is on: its chip opens trust the read */
+.lb-chip.model { border-color: var(--accent); }
+.lb-chip.model .lb-go { color: var(--accent); }
 .lb-go {
   font-family: var(--font-data); font-size: 11px; color: var(--ink);
   background: none; border: none; padding: 3px 7px; text-align: left;
@@ -1128,7 +1218,7 @@ button.lb-go:hover { background: var(--panel2); }
 }
 .lb-x:hover { color: var(--red); background: var(--panel2); }
 .lb-note { color: var(--ink-dim); }
-.lb-next { margin-left: auto; display: inline-flex; align-items: center; gap: 6px; }
+.lb-next { display: inline-flex; align-items: center; gap: 6px; }
 /* the next step after a lock change: the button that brings the solve up to date */
 .btn.due, .seg button.due { border-color: #f5c542; color: #f5c542; }
 .seg button.due { box-shadow: inset 0 -2px 0 #f5c542; }
@@ -1169,6 +1259,20 @@ button.lb-go:hover { background: var(--panel2); }
   font-size: 9px; letter-spacing: .1em; color: var(--accent);
   border: 1px solid var(--accent); border-radius: 3px; padding: 1px 5px;
 }
+/* the heading folds the lock box away; closed, only the heading shows */
+.lock-head { cursor: pointer; }
+.lock-toggle {
+  display: inline-flex; align-items: center; gap: 6px;
+  background: none; border: 0; padding: 0; margin: 0; cursor: pointer;
+  font: inherit; letter-spacing: inherit; text-transform: inherit; color: inherit;
+}
+.lock-toggle:hover { color: var(--ink); }
+.lock-toggle:focus-visible { outline: 1px solid var(--accent); outline-offset: 2px; }
+.lock-caret { display: inline-block; font-size: 11px; line-height: 1; letter-spacing: 0; transition: transform .12s; }
+.lock-panel:not(.collapsed) .lock-caret { transform: rotate(90deg); }
+.lock-panel.collapsed .lock-head { margin-bottom: 0; }
+.lock-panel.collapsed .lk-for, .lock-panel.collapsed .lock-body { display: none; }
+.lock-panel:not(.collapsed) .lock-picked { display: none; }
 .lock-history { margin-left: auto; display: flex; gap: 4px; }
 .lock-history .lock-step { font-family: var(--font-body); font-weight: 600; text-transform: none; letter-spacing: .02em; }
 .lock-history .lock-step:disabled { opacity: .4; cursor: default; }
@@ -1289,7 +1393,7 @@ button.lb-go:hover { background: var(--panel2); }
 }
 
 /* ---------------------------- preflop lab ------------------------------ */
-.pfl-layout { display: grid; grid-template-columns: 450px minmax(0, 1fr); gap: 14px; padding: 14px; }
+.pfl-layout { display: grid; grid-template-columns: 450px minmax(0, 1fr); gap: 10px; padding: 6px; }
 .pfl-main { min-width: 0; }
 .pfl-side label { display: flex; align-items: center; justify-content: space-between;
   gap: 8px; font-size: 11px; color: var(--ink-dim); }
@@ -1368,17 +1472,43 @@ button.lb-go:hover { background: var(--panel2); }
 #pfl-editor { margin: 8px 0; padding: 8px; background: var(--bg2);
   border: 1px solid var(--line2); border-radius: 4px; }
 #pfl-editor .field-grid label { font-size: 10px; }
-.pfl-palette button.active { outline: 1px solid var(--accent); }
-/* Give the four paint buttons equal
-   width and centered text so flex shrink can't clip the labels */
-.pfl-palette { flex: 1 1 auto; }
-.pfl-palette button { flex: 1 1 0; padding: 5px 4px; text-align: center; }
+/* The range editor's brush: one tile per action, its name (a click makes the
+   brush only that) and its share of the mix. The bar along the bottom is as
+   wide as the share; the swatch beside the tiles is what a click paints. */
+.pfe-brush { align-items: stretch; flex-wrap: nowrap; gap: 6px; }
+.pfe-brush-parts { flex: 1 1 auto; min-width: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(118px, 1fr)); gap: 4px; }
+.pfe-part { position: relative; display: flex; align-items: center; justify-content: space-between; gap: 4px;
+  padding: 3px 6px 6px; border: 1px solid var(--line2); border-radius: 4px; background: var(--bg2); overflow: hidden; }
+.pfe-part::after { content: ''; position: absolute; left: 0; bottom: 0; height: 3px; width: var(--share, 0%);
+  background: var(--tone, var(--accent)); transition: width .12s ease-out; }
+.pfe-part.on { border-color: var(--tone, var(--accent)); background: var(--panel2); }
+.pfe-part button { font-family: var(--font-disp); font-weight: 700; font-size: 11px; letter-spacing: .1em;
+  background: none; border: 0; color: var(--ink-dim); padding: 3px 0; cursor: pointer; }
+.pfe-part button:hover:not(:disabled), .pfe-part.on button { color: var(--ink); }
+.pfe-part button:disabled { opacity: .4; cursor: default; }
+.pfe-part label { display: flex; align-items: center; gap: 2px; color: var(--ink-dim); font-size: 10px; }
+.pfe-part input[type="number"] { width: 46px; min-width: 0; padding: 2px 3px; text-align: right;
+  font-family: var(--font-data); font-size: 12px; }
+.pfe-part input[readonly] { background: none; border-color: transparent; color: var(--ink-dim); }
+.pfe-part output { font-family: var(--font-data); font-size: 12px; color: var(--ink-dim); padding-right: 2px; }
+.pfe-brush-swatch { flex: 0 0 34px; display: flex; overflow: hidden; border: 1px solid var(--line2); border-radius: 4px; background: #131313; cursor: help; }
+.pfe-brush-swatch div { height: 100%; }
+/* Under the brush: the mixes painted lately, as small swatches to click. */
+.pfe-recent { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; margin-top: 4px; font-size: 10px; color: var(--ink-dim); }
+.pfe-recent span { margin-right: 2px; }
+.pfe-recent button { flex: 0 0 34px; height: 16px; padding: 0; display: flex; overflow: hidden; cursor: pointer;
+  border: 1px solid var(--line2); border-radius: 3px; background: #131313; }
+.pfe-recent button div { height: 100%; }
+.pfe-recent button:hover { border-color: var(--ink-dim); }
+.pfe-recent button.on { border-color: var(--ink); }
+#pfe-paint-totals { max-width: 520px; }
+#pfe-paint-totals .key i { border: 1px solid var(--line2); }
 #pfl-paint { max-width: 100%; margin-top: 6px; }
 #pfl-paint .cell { cursor: crosshair; }
 /* ~22px cells: the browse-grid tag styling (14px, offset from top-left)
    overflows and reads bottom-right — center it and size it to fit */
 #pfl-paint .cell .tag {
-  top: 0; left: 0; right: 0; bottom: 0;
+  padding: 0;
   display: flex; align-items: center; justify-content: center;
   font-size: 9px; letter-spacing: 0;
 }
@@ -1410,7 +1540,7 @@ button.lb-go:hover { background: var(--panel2); }
 #pfl-legend { max-width: 940px; }
 #pfl-legend .key.dim { color: var(--ink-dim); }
 #pfl-export { width: 100%; }
-/* Canonical GTO charts as the range source: a seat without a chart is folded
+/* Pre-solved GTO charts as the range source: a seat without a chart is folded
    automatically; "no chart" stays readable while the rest of the seat dims */
 #pfl-ribbon .hist-seg.forced { border-style: dashed; }
 #pfl-ribbon .hist-seg.forced .hist-head span, #pfl-ribbon .hist-seg.forced .hist-chip { opacity: .55; }
@@ -1486,10 +1616,19 @@ button.lb-go:hover { background: var(--panel2); }
 .model-evidence-link:focus-visible { outline: 1px solid var(--accent); outline-offset: 2px; }
 
 /* Keep live-straddle controls within the scenario grid. */
-.pfl-grid2 .pfl-straddle-toggle input { width:auto; justify-self:start; }
-.pfl-straddle-note { grid-column:1 / -1; font-size:11px; line-height:1.4; }
-.pfl-straddle-note[hidden] { display:none; }
+.pfl-grid2 .pfl-straddle { grid-column:1 / -1; display:flex; align-items:center; gap:8px; }
+.pfl-side .pfl-grid2 .pfl-straddle select { flex:1; width:auto; min-width:0; }
+.pfl-side .pfl-grid2 .pfl-straddle input { flex:none; width:56px; }
+.pfl-straddle-more { grid-column:1 / -1; font-size:11px; line-height:1.4; color:var(--ink-dim); }
+.pfl-straddle-more[hidden] { display:none; }
+.pfl-straddle-more summary { cursor:pointer; }
+.pfl-straddle-more label { display:flex; align-items:center; gap:8px; margin-top:6px; }
+.pfl-side .pfl-grid2 .pfl-straddle-more select, .pfl-side .pfl-grid2 .pfl-straddle-more input { flex:1; width:auto; min-width:0; }
 .pfl-grid2 .pfl-callers-money { grid-column:1 / -1; }
+/* The raise controls share one row: how many raises, whether all-in is a size, and the jam rule. */
+.pfl-grid2 .pfl-raises { grid-column:1 / -1; display:flex; flex-wrap:wrap; align-items:center; gap:6px 16px; }
+.pfl-raises label { justify-content:flex-start; gap:6px; white-space:nowrap; }
+.pfl-side .pfl-raises input[type="number"] { width:52px; }
 /* The ante starts a row of its own, with who pays it beside it. */
 .pfl-grid2 .pfl-newrow { grid-column:1; }
 .pfl-side #pfl-ante-by { width:112px; }
@@ -1566,37 +1705,43 @@ label.icm-rake-off input { opacity: .45; pointer-events: none; }
 .pfl-icm .pfl-icm-adv p { margin:7px 0 0; overflow-wrap:anywhere; }
 .pfl-saved-value-note { margin:8px 0; color:#e4c377; font-size:11px; line-height:1.4; }
 
-/* ------------------------------- 3-WAY -------------------------------- */
+/* --------------------- 2 or 3 players (Setup/Solve Postflop) ------------------ */
 
-.mw-grid { display: grid; grid-template-columns: minmax(360px, 460px) 1fr; gap: 12px; align-items: start; }
-.mw-left { display: flex; flex-direction: column; gap: 12px; }
-.mw-player { margin-top: 10px; }
-.mw-player-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.mw-player-head .mw-name { width: 70px; }
-.mw-player-head .mw-stack { margin-left: auto; display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--ink-dim); }
-.mw-player-head .mw-stack input { width: 80px; }
-.mw-player textarea { min-height: 54px; margin-top: 4px; }
-.mw-browse { min-height: 520px; }
-.mw-line { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 8px; }
-.mw-head { display: flex; gap: 16px; align-items: center; margin-bottom: 8px; font-size: 12px; }
-.mw-actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-bottom: 8px; font-size: 13px; }
-.mw-body { display: grid; grid-template-columns: minmax(320px, 620px) minmax(220px, 1fr); gap: 12px; }
-.mw-matrix-col { min-width: 0; }
-.mw-detail { font-size: 12px; max-height: 620px; overflow-y: auto; min-width: 0; }
-.mw-detail-head { font-weight: 600; margin-bottom: 6px; }
-.mw-legend { display: flex; flex-wrap: wrap; gap: 4px 10px; margin-bottom: 6px; }
-.mw-key { display: inline-flex; align-items: center; gap: 4px; }
-.mw-key i { width: 10px; height: 10px; display: inline-block; border-radius: 2px; }
-.mw-combo { display: grid; grid-template-columns: 48px 1fr 56px; gap: 6px; align-items: center; padding: 1px 0; }
-.mw-combo span:last-child { text-align: right; }
-.mw-bar { display: flex; height: 10px; background: var(--bg2); border-radius: 2px; overflow: hidden; }
-.mw-bar i { display: block; height: 100%; }
-.mw-cards { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 8px; }
-.mw-card { cursor: pointer; }
-.mw-card:hover { outline: 1px solid var(--accent); }
-@media (max-width: 1100px) {
-  .mw-grid, .mw-body { grid-template-columns: 1fr; }
+/* The Players switch shows one set of fields or the other. */
+#view-setup:not(.players-3) .only-3 { display: none; }
+#view-setup.players-3 .only-2 { display: none; }
+.setup-format { display: flex; align-items: center; gap: 12px; }
+.setup-format .seg button { padding: 5px 13px; }
+.setup-format .seg small { font-size: 8px; letter-spacing: .12em; opacity: .75; margin-left: 2px; }
+/* A stack box named after its seat; the name is typed in place. */
+#view-setup.players-3 #panel-money .field-group:first-of-type {
+  flex-basis: 100%; grid-template-columns: repeat(4, minmax(0, 1fr));
 }
+.seat-stack > span { display: flex; align-items: baseline; gap: 5px; }
+#view-setup .seat-stack input.seat-name {
+  width: 4.2em; padding: 0 2px 1px; background: none; border: 0;
+  border-bottom: 1px dotted var(--line2); border-radius: 0;
+  color: var(--ink); font: inherit; letter-spacing: .04em;
+}
+@supports (field-sizing: content) {
+  #view-setup .seat-stack input.seat-name { field-sizing: content; width: auto; min-width: 1.6em; max-width: 5.2em; }
+}
+.seat-stack input.seat-name:focus { border-bottom-color: var(--accent); }
+.solve-adv { margin-top: 8px; }
+.solve-adv > summary { cursor: pointer; font-size: 11px; color: var(--ink-faint); letter-spacing: .08em; text-transform: uppercase; }
+.solve-adv > summary:focus-visible { outline: 1px solid var(--accent); outline-offset: 3px; }
+.solve-adv .field-grid { margin-top: 8px; }
+/* Browse tools that are for two players only for now: in view, greyed. */
+.two-only { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 16px; margin-top: 10px;
+  font: 10px var(--font-data); letter-spacing: .1em; text-transform: uppercase; color: var(--ink-faint); opacity: .7; }
+.two-only .info-dot { margin-left: auto; opacity: 1; }
+.seg button.out { opacity: .5; }
+/* Three range cards beside the equity chart: one row of numbers each. */
+.eqchart-stats.three .eqstat { padding: 5px 8px; }
+.eqchart-stats.three .eqstat-head { margin-bottom: 3px; }
+.eqchart-stats.three .eqstat-head small { margin-left: auto; font: 10px var(--font-data); color: var(--ink-faint); letter-spacing: 0; text-transform: none; }
+.eqchart-stats.three .eqstat-grid { grid-template-columns: 1fr 1fr 1fr; gap: 2px 6px; }
+.eqchart-stats.three .eqstat-grid div { font-size: 12px; }
 
 /* ------------------------------ sections ------------------------------ */
 /* Top-level switch: Study Lab vs the native GTOpen tabs (same tab styling). */
@@ -1765,6 +1910,7 @@ label.icm-rake-off input { opacity: .45; pointer-events: none; }
 .postflop-icm label.check input { width: auto; }
 .postflop-icm .pfl-grid2[hidden] { display: none; }
 .postflop-icm .pfl-grid2 label { display: flex; flex-direction: column; gap: 4px; font-size: 11px; color: var(--ink-dim); }
+.postflop-icm .pfl-grid2 label[hidden] { display: none; }
 .postflop-icm .pfl-grid2 input { width: 100%; min-width: 0; box-sizing: border-box; }
 .postflop-icm textarea { width: 100%; box-sizing: border-box; resize: vertical; min-height: 48px; margin-top: 0; }
 
@@ -1816,6 +1962,11 @@ label.icm-rake-off input { opacity: .45; pointer-events: none; }
 .bs-browse-row { display: flex; gap: 8px; align-items: center; }
 .bs-browse-row label { display: flex; gap: 6px; align-items: center; color: var(--ink-dim); flex: 1; }
 .bs-browse-row input { flex: 1; min-width: 0; }
+/* its progress bar while the sizes solve: the thin bar of the profile-lock
+   progress; the fill glides between two status polls (2 s apart) */
+.bsb-bar { height: 5px; margin-top: 5px; border-radius: 3px; overflow: hidden; background: var(--line); }
+.bsb-bar i { display: block; height: 100%; border-radius: 3px; background: var(--accent); transition: width 2s linear; }
+@media (prefers-reduced-motion: reduce) { .bsb-bar i { transition: none; } }
 .bs-browse-result { margin-top: 8px; display: grid; gap: 6px; }
 .bs-browse-points { display: flex; flex-wrap: wrap; gap: 4px 12px; color: var(--ink-dim); }
 .bs-browse-points .bs-best, .bs-browse-points b { color: var(--ink); }

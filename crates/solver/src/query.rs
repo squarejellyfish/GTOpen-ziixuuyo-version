@@ -1,15 +1,18 @@
 //! Node inspection for the strategy browser: walk a path of actions/cards
 //! from the root, then report per-hand strategies, EVs and equities.
 
-use crate::cards::*;
-use crate::cfr::Solver;
-use crate::game::Dealt;
-use crate::tree::{
-    Action, KIND_ACTION, KIND_CHANCE, KIND_TERM_FOLD, KIND_TERM_SHOWDOWN, SENTINEL,
-};
 use serde::{Deserialize, Serialize};
-pub use crate::contextual_postflop::{BettingKind, ContextualBetCell, ContextualBetting, PostflopPotType, ProfileRootEvidence};
-use crate::contextual_postflop::{adjust_betting, BettingHistory};
+
+pub use crate::contextual_postflop::{
+    BettingKind, ContextualBetCell, ContextualBetting, PostflopPotType, ProfileRootEvidence,
+};
+use crate::{
+    cards::*,
+    cfr::Solver,
+    contextual_postflop::{adjust_betting, BettingHistory},
+    game::Dealt,
+    tree::{Action, KIND_ACTION, KIND_CHANCE, KIND_TERM_FOLD, KIND_TERM_SHOWDOWN, SENTINEL},
+};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type")]
@@ -45,7 +48,10 @@ pub struct HandEdit {
 /// Validate and normalize a per-action frequency vector to sum 1.
 pub(crate) fn normalize_freqs(freqs: &[f32], na: usize) -> Result<Vec<f32>, String> {
     if freqs.len() != na {
-        return Err(format!("expected {na} action frequencies, got {}", freqs.len()));
+        return Err(format!(
+            "expected {na} action frequencies, got {}",
+            freqs.len()
+        ));
     }
     if freqs.iter().any(|&x| x < 0.0 || !x.is_finite()) {
         return Err("frequencies must be finite and >= 0".to_string());
@@ -71,7 +77,13 @@ pub(crate) fn normalize_freqs(freqs: &[f32], na: usize) -> Result<Vec<f32>, Stri
 /// frequency of each action matches `target`. Actions with a zero target are
 /// driven out; actions the solved strategy never uses can't be forced up
 /// (no probability mass to scale) — those stay near zero (use per-hand edits).
-pub(crate) fn rake_to_target(sigma: &mut [f32], na: usize, nh: usize, reach: &[f32], target: &[f32]) {
+pub(crate) fn rake_to_target(
+    sigma: &mut [f32],
+    na: usize,
+    nh: usize,
+    reach: &[f32],
+    target: &[f32],
+) {
     // Most poker nodes have two or three choices. Constant action counts
     // let the compiler unroll their independent arithmetic without changing
     // the accumulation order for any hand or action.
@@ -83,7 +95,13 @@ pub(crate) fn rake_to_target(sigma: &mut [f32], na: usize, nh: usize, reach: &[f
     }
 }
 
-fn rake_to_target_impl<const N: usize>(sigma: &mut [f32], na: usize, nh: usize, reach: &[f32], target: &[f32]) {
+fn rake_to_target_impl<const N: usize>(
+    sigma: &mut [f32],
+    na: usize,
+    nh: usize,
+    reach: &[f32],
+    target: &[f32],
+) {
     let na = if N == 0 { na } else { N };
     let mut m = vec![0f64; na];
     for a in 0..na {
@@ -655,12 +673,18 @@ impl Solver {
             locked: {
                 // the lock lives on the orbit representative's node
                 let canon = self.canonical_path(path);
-                let idx = self.walk_path(&canon).map(|w| w.node_idx).unwrap_or(walk.node_idx);
+                let idx = self
+                    .walk_path(&canon)
+                    .map(|w| w.node_idx)
+                    .unwrap_or(walk.node_idx);
                 self.locks.contains_key(&idx)
             },
             fit: if self.has_fits() {
                 let canon = self.canonical_path(path);
-                let idx = self.walk_path(&canon).map(|w| w.node_idx).unwrap_or(walk.node_idx);
+                let idx = self
+                    .walk_path(&canon)
+                    .map(|w| w.node_idx)
+                    .unwrap_or(walk.node_idx);
                 self.fit_view_at(idx)
             } else {
                 None
@@ -776,7 +800,8 @@ impl Solver {
             // assignment, so successive per-hand edits accumulate cleanly.
             LockMode::Hands { edits } => {
                 let mut s = self.average_strategy(walk.node_idx, node);
-                let mut placed: Vec<(crate::cards::Card, crate::cards::Card, Vec<f32>)> = Vec::new();
+                let mut placed: Vec<(crate::cards::Card, crate::cards::Card, Vec<f32>)> =
+                    Vec::new();
                 for edit in &edits {
                     let target = normalize_freqs(&edit.freqs, na)?;
                     let combo = parse_cards(&edit.combo)?;
@@ -789,12 +814,13 @@ impl Solver {
                     let c2 = crate::cards::permute_card(combo[1], &perm);
                     let idx = self.spot.hands[p]
                         .iter()
-                        .position(|h| {
-                            (h.c1 == c1 && h.c2 == c2) || (h.c1 == c2 && h.c2 == c1)
-                        })
+                        .position(|h| (h.c1 == c1 && h.c2 == c2) || (h.c1 == c2 && h.c2 == c1))
                         .ok_or_else(|| {
-                            format!("{} is not in {}'s range here", edit.combo,
-                                if p == 0 { "OOP" } else { "IP" })
+                            format!(
+                                "{} is not in {}'s range here",
+                                edit.combo,
+                                if p == 0 { "OOP" } else { "IP" }
+                            )
                         })?;
                     for a in 0..na {
                         s[a * nh + idx] = target[a];
@@ -874,7 +900,12 @@ impl Solver {
         if !self.locks.is_empty() {
             self.mark_sym_dirty();
         }
-        let mut keys: Vec<u32> = self.locks.keys().chain(self.lock_labels.keys()).copied().collect();
+        let mut keys: Vec<u32> = self
+            .locks
+            .keys()
+            .chain(self.lock_labels.keys())
+            .copied()
+            .collect();
         keys.sort_unstable();
         keys.dedup();
         for k in keys {
@@ -973,8 +1004,7 @@ impl Solver {
                                 .map(|a| acfv[a][j])
                                 .fold(f32::NEG_INFINITY, f32::max);
                             let eps = (m.abs() * 1e-5).max(1e-5);
-                            let win: Vec<bool> =
-                                (0..na).map(|a| m - acfv[a][j] <= eps).collect();
+                            let win: Vec<bool> = (0..na).map(|a| m - acfv[a][j] <= eps).collect();
                             let w = win.iter().filter(|&&x| x).count().max(1) as f32;
                             (0..na)
                                 .map(|a| if win[a] { 1.0 / w } else { 0.0 })
@@ -1102,7 +1132,13 @@ impl Solver {
                 }
                 freqs = sums
                     .iter()
-                    .map(|&s| if total > 1e-12 { (s / total) as f32 } else { 0.0 })
+                    .map(|&s| {
+                        if total > 1e-12 {
+                            (s / total) as f32
+                        } else {
+                            0.0
+                        }
+                    })
                     .collect();
             }
             // average equities and average-strategy EVs on this runout (EVs
@@ -1140,7 +1176,11 @@ impl Solver {
                         d += w;
                     }
                 }
-                ev_avg[p] = if d > 1e-12 { Some((n / d) as f32) } else { None };
+                ev_avg[p] = if d > 1e-12 {
+                    Some((n / d) as f32)
+                } else {
+                    None
+                };
             }
             if pot == 0.0 {
                 pot = child.put[0] + child.put[1];
@@ -1160,7 +1200,6 @@ impl Solver {
         })
     }
 }
-
 
 #[cfg(test)]
 mod tests {
@@ -1221,12 +1260,81 @@ pub struct PostflopStats {
     /// Raise frequency facing a bet (any street, any depth).
     #[serde(default)]
     pub raise_bet: f32,
-    /// Bet frequency WITHOUT the initiative (donk / stab), any street.
+    /// Bet frequency WITHOUT the initiative (donk / stab), any street. The
+    /// one number of profiles from before `lead` and `stab` existed; it is
+    /// what either of those falls back to when unset.
     #[serde(default)]
     pub donk: f32,
-    /// Which size takes the bet/raise mass: "min" | "max".
+    /// Bet frequency when LEADING: betting first into the player who made
+    /// the last bet or raise, before he has checked. Unset = `donk`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lead: Option<f32>,
+    /// Bet frequency when STABBING: betting without the initiative once the
+    /// player who had it has checked (this street, or the whole last street
+    /// was checked through), or when nobody has it. Unset = `donk`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stab: Option<f32>,
+    /// Which size takes the bet/raise mass: "min" | "max" (the smallest or
+    /// the largest on the menu). Used only while `bet_pct` is unset.
     #[serde(default = "default_bet_size")]
     pub bet_size: String,
+    /// The bet this player usually makes, in percent of the pot. The size on
+    /// the menu nearest to it takes the bet/raise mass (a raise is measured
+    /// against the pot after the call, like the menu's raise sizes).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bet_pct: Option<f32>,
+}
+
+impl PostflopStats {
+    /// The rates must be percents and the usual bet a size that exists.
+    pub fn validate(&self) -> Result<(), String> {
+        if let Some(data) = &self.contextual_betting {
+            data.validate()?;
+        }
+        if let Some(p) = self.bet_pct {
+            if !p.is_finite() || p < 0.0 {
+                return Err(format!(
+                    "the usual bet must be 0% of the pot or more, got {p}"
+                ));
+            }
+        }
+        for (name, v) in [("lead", self.lead), ("stab", self.stab)] {
+            if let Some(v) = v {
+                if !v.is_finite() || !(0.0..=100.0).contains(&v) {
+                    return Err(format!("{name} must be between 0 and 100, got {v}"));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// How often the player bets without the initiative: `lead` into a
+    /// player who still holds it, `stab` otherwise.
+    fn no_initiative_pct(&self, leading: bool) -> f32 {
+        if leading { self.lead } else { self.stab }.unwrap_or(self.donk)
+    }
+
+    /// Which of a node's bets or raises takes the aggressive mass.
+    /// `sizes` holds (action index, size in percent of the pot).
+    fn preferred_size(&self, sizes: &[(usize, f64)]) -> Option<usize> {
+        let by = |f: &dyn Fn(f64) -> f64| {
+            // the first of equals: the menu is ascending, so a tie between
+            // two sizes goes to the smaller one
+            let mut best: Option<(usize, f64)> = None;
+            for &(a, pct) in sizes {
+                let d = f(pct);
+                if best.is_none_or(|(_, b)| d < b - 1e-9) {
+                    best = Some((a, d));
+                }
+            }
+            best.map(|x| x.0)
+        };
+        match self.bet_pct {
+            Some(want) => by(&|pct| (pct - want as f64).abs()),
+            None if self.bet_size == "max" => by(&|pct| -pct),
+            None => by(&|pct| pct),
+        }
+    }
 }
 
 /// Reach-weighted target-vs-achieved readback per situation (trust check —
@@ -1300,11 +1408,9 @@ impl Solver {
         if pf_aggressor.is_some_and(|p| p > 1) {
             return Err("aggressor must be 0 (OOP) or 1 (IP)".into());
         }
-        if let Some(data) = &stats.contextual_betting { data.validate()?; }
+        stats.validate()?;
         if self.iteration == 0 {
-            return Err(
-                "solve the spot first — the profile distorts the solved strategy".into(),
-            );
+            return Err("solve the spot first — the profile distorts the solved strategy".into());
         }
         self.clear_profile_locks();
         let reach: Vec<f32> = self.spot.weights[villain].clone();
@@ -1315,8 +1421,9 @@ impl Solver {
         let eps = root_mass * 1e-6;
         let mut locked = 0usize;
         // slots: 0-2 bet-with-initiative per street, 3-5 fold-vs-bet per
-        // street, 6 raise-vs-bet, 7 bet-without-initiative
-        let mut acc = [(0f64, 0f64); 8];
+        // street, 6 raise-vs-bet, 7 lead (or any bet without the initiative
+        // of a contextual profile), 8 stab
+        let mut acc = [(0f64, 0f64); 9];
         let mut contextual_target = 0f64;
         let mut root_evidence = None;
         self.profile_walk(
@@ -1359,13 +1466,34 @@ impl Solver {
             });
         }
         if acc[7].0 > 0.0 {
+            let contextual = stats.contextual_betting.is_some();
             rows.push(ProfileLockRow {
-                label: "bet (no initiative)".into(),
-                target: if stats.contextual_betting.is_some() { (contextual_target / acc[7].0 * 100.0) as f32 } else { stats.donk },
+                label: if contextual {
+                    "bet (no initiative)"
+                } else {
+                    "lead (into the raiser)"
+                }
+                .into(),
+                target: if contextual {
+                    (contextual_target / acc[7].0 * 100.0) as f32
+                } else {
+                    stats.no_initiative_pct(true)
+                },
                 achieved: (acc[7].1 / acc[7].0 * 100.0) as f32,
             });
         }
-        Ok(ProfileLockSummary { locked, rows, root_evidence })
+        if acc[8].0 > 0.0 {
+            rows.push(ProfileLockRow {
+                label: "stab (after a check)".into(),
+                target: stats.no_initiative_pct(false),
+                achieved: (acc[8].1 / acc[8].0 * 100.0) as f32,
+            });
+        }
+        Ok(ProfileLockSummary {
+            locked,
+            rows,
+            root_evidence,
+        })
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1379,7 +1507,7 @@ impl Solver {
         stats: &PostflopStats,
         eps: f32,
         locked: &mut usize,
-        acc: &mut [(f64, f64); 8],
+        acc: &mut [(f64, f64); 9],
         pot_type: Option<PostflopPotType>,
         contextual_target: &mut f64,
         root_evidence: &mut Option<ProfileRootEvidence>,
@@ -1404,7 +1532,11 @@ impl Solver {
                 let divisor = (46 - node.street as i32) as f32;
                 let mut rep_of = [255u8; 52];
                 let use_iso = self.use_isomorphism && spot.suit_perms.len() > 1;
-                let valid = if use_iso { spot.perms_fixing(&dealt) } else { Vec::new() };
+                let valid = if use_iso {
+                    spot.perms_fixing(&dealt)
+                } else {
+                    Vec::new()
+                };
                 for c in 0..52u8 {
                     if spot.tree.children[cs + c as usize] == SENTINEL || dealt.contains(c) {
                         continue;
@@ -1436,8 +1568,18 @@ impl Solver {
                         }
                     }
                     self.profile_walk(
-                        child, &r, dealt.push(c), history.next_street(), villain, stats, eps, locked,
-                        acc, pot_type, contextual_target, root_evidence,
+                        child,
+                        &r,
+                        dealt.push(c),
+                        history.next_street(),
+                        villain,
+                        stats,
+                        eps,
+                        locked,
+                        acc,
+                        pot_type,
+                        contextual_target,
+                        root_evidence,
                     );
                 }
             }
@@ -1450,16 +1592,25 @@ impl Solver {
 
                 let sigma: Option<Vec<f32>> = if actor == villain {
                     Some(self.profile_lock_node(
-                        node_idx, &node, &acts, reach, history, villain, stats, locked,
-                        acc, pot_type, contextual_target, root_evidence,
+                        node_idx,
+                        &node,
+                        &acts,
+                        reach,
+                        history,
+                        villain,
+                        stats,
+                        locked,
+                        acc,
+                        pot_type,
+                        contextual_target,
+                        root_evidence,
                     ))
                 } else {
                     None
                 };
 
                 for (a, act) in acts.iter().enumerate() {
-                    let child =
-                        self.spot.tree.children[node.children_start as usize + a];
+                    let child = self.spot.tree.children[node.children_start as usize + a];
                     let next_history = history.after(actor, act);
                     if let Some(sig) = &sigma {
                         let mut r = vec![0f32; nh];
@@ -1467,13 +1618,33 @@ impl Solver {
                             r[h] = reach[h] * sig[a * nh + h];
                         }
                         self.profile_walk(
-                            child, &r, dealt, next_history, villain, stats, eps, locked, acc,
-                            pot_type, contextual_target, root_evidence,
+                            child,
+                            &r,
+                            dealt,
+                            next_history,
+                            villain,
+                            stats,
+                            eps,
+                            locked,
+                            acc,
+                            pot_type,
+                            contextual_target,
+                            root_evidence,
                         );
                     } else {
                         self.profile_walk(
-                            child, reach, dealt, next_history, villain, stats, eps, locked,
-                            acc, pot_type, contextual_target, root_evidence,
+                            child,
+                            reach,
+                            dealt,
+                            next_history,
+                            villain,
+                            stats,
+                            eps,
+                            locked,
+                            acc,
+                            pot_type,
+                            contextual_target,
+                            root_evidence,
                         );
                     }
                 }
@@ -1495,7 +1666,7 @@ impl Solver {
         villain: usize,
         stats: &PostflopStats,
         locked: &mut usize,
-        acc: &mut [(f64, f64); 8],
+        acc: &mut [(f64, f64); 9],
         pot_type: Option<PostflopPotType>,
         contextual_target: &mut f64,
         root_evidence: &mut Option<ProfileRootEvidence>,
@@ -1517,11 +1688,25 @@ impl Solver {
             }
         }
         let facing = fold_i.is_some();
-        let pref = if stats.bet_size == "max" {
-            aggro.iter().max_by(|x, y| x.1.partial_cmp(&y.1).unwrap()).map(|x| x.0)
-        } else {
-            aggro.iter().min_by(|x, y| x.1.partial_cmp(&y.1).unwrap()).map(|x| x.0)
-        };
+        // each size in percent of the pot, the way the menu states it: a bet
+        // against the pot, a raise against the pot once the bet is called
+        let pot = node.put[0] + node.put[1];
+        let owed = (node.put[1 - villain] - node.put[villain]).max(0.0);
+        let call_to = acts.iter().find_map(|a| match a {
+            Action::Call(x) => Some(*x),
+            _ => None,
+        });
+        let sizes: Vec<(usize, f64)> = aggro
+            .iter()
+            .map(|&(a, to)| {
+                let pct = match call_to {
+                    Some(c) => (to - c) / (pot + owed).max(1e-9),
+                    None => to / pot.max(1e-9),
+                };
+                (a, pct * 100.0)
+            })
+            .collect();
+        let pref = stats.preferred_size(&sizes);
 
         // pre-existing manual lock wins (point read > profile), like preflop
         if let Some(lbl) = self.lock_labels.get(&node_idx) {
@@ -1536,8 +1721,15 @@ impl Solver {
             if let Some(data) = &stats.contextual_betting {
                 let mut sigma = vec![0f32; na * nh];
                 self.solved_strategy_into(node, &mut sigma);
-                let evidence = adjust_betting(&mut sigma, acts, reach, data,
-                    history.kind(villain, node.street), node.street, pot_type);
+                let evidence = adjust_betting(
+                    &mut sigma,
+                    acts,
+                    reach,
+                    data,
+                    history.kind(villain, node.street),
+                    node.street,
+                    pot_type,
+                );
                 let mass: f64 = reach.iter().map(|&w| w as f64).sum();
                 if !aggro.is_empty() {
                     acc[7].0 += mass;
@@ -1548,7 +1740,9 @@ impl Solver {
                     ["flop", "turn", "river"][st], evidence.kind, evidence.achieved, evidence.opportunities));
                 self.mark_sym_dirty();
                 *locked += 1;
-                if node_idx == 0 { *root_evidence = Some(evidence); }
+                if node_idx == 0 {
+                    *root_evidence = Some(evidence);
+                }
                 return sigma;
             }
         }
@@ -1576,7 +1770,12 @@ impl Solver {
             );
         } else {
             let with_init = aggressor == Some(villain);
-            let bf_pct = if with_init { stats.cbet[st] } else { stats.donk };
+            let leading = history.leads_into(villain);
+            let bf_pct = if with_init {
+                stats.cbet[st]
+            } else {
+                stats.no_initiative_pct(leading)
+            };
             let mut bf = (bf_pct / 100.0).clamp(0.0, 1.0);
             if pref.is_none() {
                 bf = 0.0;
@@ -1590,13 +1789,33 @@ impl Solver {
             label = format!(
                 "{PROFILE_LABEL} {} {} {:.0}%",
                 ["flop", "turn", "river"][st],
-                if with_init { "c-bet" } else { "stab" },
+                if with_init {
+                    "c-bet"
+                } else if leading {
+                    "lead"
+                } else {
+                    "stab"
+                },
                 bf * 100.0
             );
         }
 
         let mut sigma = vec![0f32; na * nh];
         self.solved_strategy_into(node, &mut sigma);
+        // A usual bet size names one size, often one the solve hardly uses.
+        // Each hand first moves all its betting onto that size, so who bets
+        // still comes from how much the solve bets the hand at any size,
+        // not from the sliver it put on this one.
+        if let (Some(_), Some(pi)) = (stats.bet_pct, pref) {
+            for h in 0..nh {
+                let mut all = 0f32;
+                for &(a, _) in &aggro {
+                    all += sigma[a * nh + h];
+                    sigma[a * nh + h] = 0.0;
+                }
+                sigma[pi * nh + h] = all;
+            }
+        }
         rake_to_target(&mut sigma, na, nh, reach, &target);
         self.put_lock(node_idx, sigma.clone(), label);
         self.mark_sym_dirty();
@@ -1631,7 +1850,13 @@ impl Solver {
             }
         } else if pref.is_some() {
             let bet_f = freq_of(&is_aggro);
-            let slot = if aggressor == Some(villain) { st } else { 7 };
+            let slot = if aggressor == Some(villain) {
+                st
+            } else if history.leads_into(villain) {
+                7
+            } else {
+                8
+            };
             acc[slot].0 += mass;
             acc[slot].1 += mass * bet_f;
         }

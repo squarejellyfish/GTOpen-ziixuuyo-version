@@ -14,18 +14,36 @@ dataset is far more than one desktop can produce quickly. Every GPU helps.
 [Dataset on Hugging Face](https://huggingface.co/datasets/GTOpen/gtopen-leaf-values) ·
 the count and the graph update as soon as uploads are validated.
 
-**Status: first checkpoint passed (2026-11-09), collecting toward 300,000 examples.**
-At 57,400 examples a first net was trained and scored on 56 held-out jobs it
-never saw. It beat every realization model Preflop Lab uses today, at both the
-hand-class and whole-range level, removing about 10% of the pot (RMS) of the
-default model's error. The next goal is **300,000 examples**.
+**Status (2026-11-21): close to the 300,000 goal, and solving for the next net.**
+The graph shows every validated example. Under it is what the pool has been
+given to solve since when, and what that data is for.
+
+| Since | What contributors solve | What it is for |
+| --- | --- | --- |
+| 6 Nov | Random ranges in a first set of games | The first check (below) and leaf nets v1 and v2 |
+| 16 Nov | Random ranges in common live and online games ([game mix](#game-mixes) 1) | Leaf net v3, the learned flop values Preflop Lab uses today |
+| 21 Nov | Game mix 2: half as mix 1, half spots from GTOpen's own preflop solves | Leaf net v4. **Target: 15,000 of these spots solved** |
+
+Mix 2's spots are the ranges our own preflop solves reach a flop with, and
+every hand a range does not hold is given a trace of weight so that the flop
+solve prices it too. Today's net never saw a value for those hands and prices
+them too low, which makes Preflop Lab call raises too rarely. A generator of
+version 5 moved to mix 2 by itself; an older one needs one last `git pull`
+and restart.
+
+The first check, on 2026-11-09: at 57,400 examples a first net was trained and
+scored on 56 held-out jobs it never saw. It beat every realization model
+Preflop Lab had then, at both the hand-class and whole-range level, removing
+about 10% of the pot (RMS) of the default model's error.
 
 ## What you need
 
 - An NVIDIA GPU, ideally with 12 GB or more of VRAM. The generator sizes
   its spots to your card (trees up to 80% of its memory), so an 8 GB card
-  works but gets the smaller spots. It also runs on a CPU, but each example
-  takes minutes instead of seconds.
+  works but gets the smaller spots. That is fine: big cards are handed the
+  big spots (see [Cards of different sizes](#cards-of-different-sizes)), and
+  training weighs every card's work so the pool counts as one. It also runs
+  on a CPU, but each example takes minutes instead of seconds.
 - [Rust](https://www.rust-lang.org/tools/install) and Git, set up as in the
   [README](../README.md#get-started). On Windows, also install the CUDA
   runtime compiler as described there (`python -m pip install --target .cuda-nvrtc nvidia-cuda-nvrtc-cu12`).
@@ -63,6 +81,9 @@ default model's error. The next goal is **300,000 examples**.
    finished jobs every 30 minutes. Add `--hours 8` to stop after eight
    hours, or `--jobs 5` to stop after five jobs. When it stops, it uploads
    whatever is finished.
+
+That is all. When the project wants a different mix of games solved, your
+generator moves to it by itself: see [Game mixes](#game-mixes).
 
 **The name.** Your GitHub login is the natural choice, but you don't need a
 GitHub account: nothing checks GitHub. The name picks your own block of job
@@ -132,14 +153,148 @@ CUDA_VISIBLE_DEVICES=1 ./target/release/solve-cli datagen run --contributor YOUR
 python tools/datagen/upload.py --contributor YOUR_NAME --watch 30
 ```
 
+### More than one solve on a GPU
+
+Two `solve-cli` processes on the same card (a generator and a validator, or
+two generators) take turns: each GPU solve waits until the one before it has
+finished, and says so while it waits. Without turns two big trees can start
+together, overflow the card and, on Windows, crawl in shared system memory
+for as long as both are alive. Turns cost no speed, because solves that
+share a card only time-slice it. Cards chosen with `CUDA_VISIBLE_DEVICES`
+have a turn each. `GTOPEN_GPU_TURN=0` switches turns off. Both processes
+must be a build that takes turns, so update and restart the generator and
+the validator together.
+
+### Running unattended (Windows)
+
+To leave a machine solving for days, have Windows start the generator at
+every sign-in and keep it running:
+
+```
+tools\datagen\autostart.cmd YOUR_GITHUB_LOGIN
+```
+
+This creates the scheduled task "GTOpen generator" for your user (not
+elevated, no time limit). It runs `tools\datagen\keep-running.cmd`, which
+starts the generator in a window, starts it again whenever it ends, and
+restarts it when no solve has been written for three hours (a stuck solve).
+Every 15 minutes the task looks that this is still running. Jobs carry on
+from where they stopped; an example that was stopped twice is left out the
+third time, so one bad solve cannot hold the machine. What it did is in
+`datagen_out\keep-running.log`.
+
+A restart only brings the generator back once someone is signed in, so set
+Windows to sign in by itself if the machine may restart for updates. To stop
+for good, run `tools\datagen\autostart.cmd remove` and close the window.
+Creating the file `datagen_out\STOP` pauses it until the file is deleted.
+Options after the login are passed to the generator, for example
+`--max-vram 21 --reserve-gb 4` to leave room on the card for another program.
+
+## Game mixes
+
+What the pool needs changes over time: more live rake structures one month,
+a set of specific situations from GTOpen's own preflop solves the next. What
+your generator solves is therefore a **game mix**, a short published
+description: which pot sizes, stacks and rake to draw and how often, and
+which published lists of situations to draw from.
+
+You do not have to do anything when the mix changes. Before every job (and
+at most every five minutes) the generator reads the current list of mixes
+from this repository,
+[`tools/datagen/mixes.json`](../tools/datagen/mixes.json) on the `master`
+branch, and starts its next job on the newest one. Its window says so:
+
+```
+NEW GAME MIX: moving from mix 1 to mix 2: ... Nothing to do on your side.
+```
+
+The job in progress is finished and uploaded as usual, so nothing is lost.
+`solve-cli datagen mixes` shows the mixes and which one is current.
+
+- **It is only ever a description.** A mix holds shares, ranges of numbers
+  and the names of situation lists, all checked against fixed limits before
+  use. It cannot name a program, a file on your machine or a web address,
+  and your generator never downloads or runs new code by itself.
+- **Situation lists** are files in the public dataset (`situations/`). A mix
+  names a list together with its SHA-256, and your generator uses the file
+  only if it matches.
+- **Without a network** the generator carries on with the newest mix it has
+  seen (it remembers the list in `datagen_out/.mix/`), and says once that it
+  could not look.
+- **When a mix needs new program code** (a new kind of solve, say), the
+  window shows `PLEASE UPDATE` with what to do: stop it, `git pull`, start it
+  again. Until you do, it keeps solving the newest mix it can, and those jobs
+  still count.
+
+The list is read with `curl`, which Windows 10 and later, macOS and nearly
+every Linux system already have.
+
+### Cards of different sizes
+
+A card only solves trees that fit it: when a drawn spot is too big, the
+generator draws again (the example's `attempt` counts how often). On its own
+that would tilt the pool towards small trees, short stacks and 3-bet and
+4-bet pots, because many contributors have smaller cards, while the big
+spots (deep single-raised and limped pots) rest on the few big ones. Three
+things keep the pool balanced:
+
+- **Bigger cards get bigger games.** From generator v6 a mix can carry card
+  rules: a card from a given size passes over most of the small trees, which
+  any card can solve, and spends the time on the trees only it can hold. The
+  window says so once (`this card keeps about 1 in 4 of the games under 6
+  GB...`). Nothing changes for a small card.
+- **Every example records its tree's size** (`tree_bytes`), and the progress
+  graph counts the pool by size and a list's target by pot type, so a target
+  cannot be met with small spots alone.
+- **Training weighs the pool as the mix intends** (`tools/leafnet/balance.py`):
+  a spot only big cards can hold counts for what the mix wanted of it, a spot
+  every card can hold counts for less. What no contributor's card can hold
+  stays missing, so big cards remain the most valuable.
+
+### Three-player flops
+
+From generator v7 a mix can be of **three-player flops** (`"players": 3`):
+three random ranges, one stack, and an exact three-player solve of the flop.
+The Preflop Lab prices a flop with three players in the hand as showdown
+equity today, with no position and no betting; these solves say what such a
+flop is really worth to each player. Game mix 4 is the first.
+
+- **They are big.** A three-player tree is many times a heads-up one, so a
+  job holds 10 examples, a solve takes minutes, and one solve ends after an
+  hour whatever it has reached (`--max-minutes`). The bet menu `lean3-v1` is
+  the heads-up menu with one raise per street on the flop and the turn and no
+  raise on the river, which is what lets a 100 bb single-raised pot fit a
+  32 GB card.
+- **A solve uses the card that is free.** The more of the card a solve may
+  use, the faster it runs, so it plans for the free memory up to four fifths
+  of the card (often three times the size `--max-vram` goes by), and without
+  `--max-vram` it draws trees up to 70% of the card. The fifth left free is
+  for the desktop and small programs: a card filled past its memory spills
+  into system memory and a solve then runs ten times slower. To keep more
+  room for another program on the card, pass `--reserve-gb G`: a solve then
+  leaves G GB of the memory that is free when it starts.
+- **Small cards keep to heads-up flops.** A mix can ask for a card of a size
+  (`min_card_gb`: the trees it must hold). A generator on a smaller card, or
+  without a GPU, passes that mix over, says so once, and solves the mix
+  before it, which still counts.
+- **Jobs carry on after a stop.** A three-player job is written an example at
+  a time, and a generator that is started again picks it up from the last
+  finished example. An example the card could not hold beside whatever else
+  was running is written as a `skipped` line and the job goes on.
+- **Files.** A three-player job is `datagen_out/<login>/job3-<n>.jsonl` on
+  your machine and `three/<login>/job-<n>.jsonl.gz` in the dataset, so it
+  never mixes with the heads-up jobs under `data/`. The uploader handles
+  both.
+
 ## What runs on your machine and what is uploaded
 
-`solve-cli datagen` solves random heads-up flop spots and nothing else. Each
+`solve-cli datagen` solves heads-up flop spots and nothing else. Each
 uploaded job file holds the spot inputs (board, pot, stack, rake, both
 ranges), the solved per-class values, equities and reach for both players,
 the solve's accuracy and time, your contributor name, the GTOpen version and
 whether it ran on GPU or CPU. Nothing else from your computer is read or
-sent. Uploads go to a public dataset under the
+sent. The only things it fetches are the list of game mixes from this
+repository and the situation lists a mix names from the dataset. Uploads go to a public dataset under the
 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) license, so by
 uploading you agree to share your examples under it.
 
@@ -147,20 +302,24 @@ uploading you agree to share your examples under it.
 
 Anyone can upload, so every upload is checked before it is merged:
 
-- **Inputs are not chosen by contributors.** A job number determines all of
-  its spots, and each login gets its own block of job numbers. The
-  validator regenerates every example's inputs and rejects any mismatch.
+- **Inputs are not chosen by contributors.** A job number and the game mix
+  it belongs to determine all of its spots, and each login gets its own
+  block of job numbers. The validator regenerates every example's inputs
+  from the published mix and rejects any mismatch, and a job that names a
+  mix that was never published is rejected.
   (The one exception is the [real-range game files](#real-range-game-files),
   which only the maintainers upload for now.)
 - **A sample is re-solved.** The maintainer's machine re-solves three
   examples of every job and compares the values. A failed check rejects
   the upload, and a contributor caught sending bad data has all of their
   data removed.
-- **Versions are pinned.** Each file records the generator version and bet
-  menu. The validator accepts the current generator version and the one
-  before it, so jobs finished just before an update still count; their
-  merge note then asks you to update when it suits you. Anything
-  older is rejected with a note asking you to `git pull` and rebuild.
+- **Versions are pinned.** Each file records the generator version, the
+  game mix and the bet menu. The validator accepts the current generator
+  version and the two before it, so jobs finished before an update
+  still count; their merge note then asks you to update when it suits you.
+  Anything older is rejected with a note asking you to `git pull` and
+  rebuild. Jobs of an earlier mix are accepted too, unless that mix was
+  withdrawn.
 
 Rejected uploads get a comment on their Hugging Face pull request saying why.
 
@@ -177,11 +336,24 @@ Each example is one line of JSON:
 | `eq` | Equity per class against the other range. |
 | `value` | Solved value per class, as a fraction of the pot (pot-share convention: the two players' range averages add up to about 1 minus rake). |
 | `iterations`, `exploit_pct_pot`, `seconds` | How the solve went. Solves stop at 0.5% of the pot. |
-| `attempt` | How many draws were skipped because their tree was over the job's memory cap (`max_vram_gb` in the file header). Training can reweight by it. |
+| `attempt` | How many draws were passed over before this one: trees over the job's memory cap (`max_vram_gb` in the file header), and from v6 small trees a card rule had a big card pass over. Training reweights by it. |
+| `tree_bytes` | From generator v6: the estimated GPU memory of the example's tree, in bytes. Checked like the inputs. `solve-cli datagen tree-sizes FILE` gives it for older files too. |
+| `situation` | Present only on an example drawn from a published situation list: `LIST/ID`. Its ranges, pot, stack and rake are that entry's (the output of a GTOpen preflop solve); the flop is random. |
+
+The header line of a job file names the game mix it was drawn from (`mix`,
+with `mix_key`, a fingerprint of what that mix draws).
 
 The postflop menu is fixed and lean (`lean-v2`): one bet size per street
 (33% on the flop, 75% on the turn and river), raises to 60% of the pot, and
 at most a bet and a raise per street. Stacks are capped at 40 times the pot.
+
+From generator v5 (2026-11-20) the mix of games is no longer part of the
+program: it is a published [game mix](#game-mixes), and
+[`tools/datagen/mixes.json`](../tools/datagen/mixes.json) lists every mix
+there has been, with its shares. Mix 1 draws the same games as generator v4.
+Generator v6 (2026-11-23) adds card rules to mixes and `tree_bytes` to
+examples; it draws the jobs of mixes 1 and 2 exactly as v5 did, and uploads
+of v3 to v6 are all accepted.
 
 Generator v4 (from 2026-11-16) adds the games people commonly play live
 and online. Pot types are 10% limped, 55% single-raised, 20% 3-bet and 15%
@@ -204,7 +376,35 @@ may produce later, not just today's.
 
 To regenerate an example's inputs yourself:
 `solve-cli datagen inputs JOB INDEX`, or `solve-cli datagen spot JOB INDEX`
-for a config that `solve-cli` can solve directly.
+for a config that `solve-cli` can solve directly. (A job number carries its
+game mix, so nothing else is needed.)
+
+### Weighing the pool for training
+
+`python tools/leafnet/balance.py SNAPSHOT` writes `balance.npy` and
+`balance.json` into a `prepare.py` snapshot: a weight per row that makes each
+mix count as it was meant to, given the caps and card rules the pool's cards
+drew under. Sizes of examples from before v6 are counted with `solve-cli
+datagen tree-sizes` (no solve; about a fifth of a second per example on one
+core, cached per file). `train.py` uses the weights with `CONFIG["balance"]`
+(off by default). The report gives, per mix, each card size's share and how
+often it took a draw, the share of big trees before and after weighing, and
+the effective number of rows.
+
+### Three-player job files
+
+Files under `three/` hold three-player flop solves (format
+`gtopen-flop-values-3p`, menu `lean3-v1`). An example has the same spot
+fields as a heads-up one, with these differences: `range`, `reach`, `eq` and
+`value` are three lists of 169, in postflop action order (the first acts
+first on every street); `stack_bb` is the stack behind of all three; `value`
+is each class's share of the starting pot, the three range averages adding
+up to 1 minus the rake; `gaps_pct_pot` is each player's own best-response
+gap and `exploit_pct_pot` their mean; `ended` says whether the solve reached
+its target, its iteration limit or its time limit. A `skipped` line stands
+for an example its machine could not solve. A game with three players has
+more than one equilibrium and no guarantee of reaching one, so read the gaps
+with the values.
 
 ### Real-range game files
 
@@ -232,6 +432,15 @@ game files only from the logins in `tools/datagen/config.json`
 (`real_contributors`), checks every example's inputs and values for
 plausibility and re-solves a sample. `real/README.md` in the dataset has the
 field list.
+
+A game mix can also hand such ranges to every contributor: the maintainers
+publish a **situation list** (`situations/<list>.jsonl` in the dataset: one
+entry per heads-up flop situation of a solved game, without a flop), a mix
+gives it a share, and pooled jobs then draw entries from it on random flops.
+Those examples sit under `data/` like any pooled job, carry `situation`, and
+are checked like any pooled job, because the validator draws them again from
+the same list. The rule above holds for lists too: only ranges that a GTOpen
+solve produced.
 
 ## For the maintainer
 
@@ -297,6 +506,62 @@ A published game file is never changed: solves that finish later go up as
 another set. On a GPU that is shared with a generator, give the validator
 `--real-max-vram 8` so it re-solves only trees that fit in 8 GB (a file with
 no such tree is rejected rather than merged unchecked).
+
+### Changing what contributors solve
+
+Add a mix with the next id to `tools/datagen/mixes.json` and merge it to
+`master`. Running generators pick it up before their next job, and the
+validator reads the same file while it checks, so nobody restarts or updates
+anything. The shares of a mix's parts add up to 1, and so do the shares
+inside a `random` part (pot types, tables, rake). `cargo test -p solver --lib
+datagen_mix` checks the file.
+
+- **Say what it is for.** Add the mix to `"stages"` in
+  `tools/datagen/config.json` (since when, what is solved, what the data is
+  for, and a target if it draws from a situation list). The progress graph
+  lists the stages under the total and marks where each began.
+- **Never edit a published mix.** Uploads are checked by drawing their
+  inputs again from the mix they name, so an edit would fail every job made
+  under it. To change anything, add a new mix (to go back to an earlier one,
+  add it again under the next id).
+- To stop a mix whose jobs must not be accepted any more, set
+  `"withdrawn": true` on it and add the mix that replaces it.
+- A mix that needs new code in the generator says so with `needs_generator`
+  (and that code raises `GENERATOR_VERSION`). Older generators then keep to
+  the newest mix they can draw and ask their owners to update.
+- **Card rules** (`"card_rules"`, needs generator 6): a list of
+  `{"cap_from_gb": C, "under_gb": U, "keep": K}`, in ascending order of `C`. A
+  card whose memory cap is `C` GB or more (80% of its memory, whole GB; the
+  `max_vram_gb` of its jobs) keeps a drawn spot whose tree is under `U` GB
+  only with probability `K` and otherwise draws again; the highest rule a card
+  reaches applies. Pick `U` near what small cards can hold, so big cards leave
+  those spots to them. Training undoes the rule's tilt as it undoes the caps'
+  (`balance.py` reads the rules from this file), so a rule changes who solves
+  what, not what the pool is worth.
+- **A target by pot type**: a stage's `target` can say how many solves of
+  each pot type it needs (`"by_pot_type"`, adding up to `"solves"`). The graph
+  then counts a pot type only up to its share and shows a row for each, so
+  extra small spots cannot fill the bar while big ones are short. Use the
+  list's own shares (entries by pot type, times the target).
+
+To have contributors solve the situations of solved games (ranges from GTOpen
+solves only, never from charts or other tools):
+
+```sh
+solve-cli datagen leaves GAME.bin --out leaves/g01 --leaves 40      # per game
+solve-cli datagen situations LISTNAME leaves/g01 leaves/g02 --out lists
+python tools/datagen/validate.py --publish-situations lists/LISTNAME.jsonl
+```
+
+The last two commands print the part to put in the new mix
+(`{"kind": "situations", "list": ..., "sha256": ..., "share": ...}`). Publish
+the list before the mix is merged. A published list is never changed either;
+a new round gets a new name.
+
+Add `--tokens 0.0001` to `datagen leaves` to give every hand a range does not
+hold that share of the range's largest weight. The flop solves then price the
+hands just outside each range as well, which a leaf net needs to learn what
+they are worth; the hands the range does hold keep their values.
 
 `validate.py` needs a Hugging Face token with write access to the dataset.
 After a merge it redraws the progress graph and force-pushes it to the

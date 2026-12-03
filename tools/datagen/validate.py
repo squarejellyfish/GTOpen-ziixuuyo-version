@@ -15,7 +15,8 @@ validator that was closed part-way through leaves nothing uncounted.
     python tools/datagen/validate.py --watch 60           # every hour
     python tools/datagen/validate.py --recount            # only add merges missing from progress.json
 
-Besides pooled jobs (data/<login>/job-<n>.jsonl.gz, inputs regenerated from the
+Besides pooled jobs (data/<login>/job-<n>.jsonl.gz for heads-up flops and
+three/<login>/job-<n>.jsonl.gz for three-player flops, inputs regenerated from the
 job number) it accepts real-range game files (real/<login>/<set>/<game>.jsonl.gz:
 exact flop solves of the ranges a GTOpen preflop solve produced, from
 `tools/leafnet/realrange.py publish`). Their inputs cannot be regenerated, so
@@ -23,12 +24,18 @@ they are taken only from the logins in config.json's real_contributors, checked
 for plausibility, and a sample is re-solved like any other upload
 (--real-max-vram keeps the biggest trees off a shared GPU).
 
+What pooled jobs are drawn from is a published "game mix" (tools/datagen/mixes.json
+on the master branch). solve-cli reads that list itself while checking, so a new
+mix needs no update or restart here. --publish-situations puts a situation list
+(from `solve-cli datagen situations`) into the dataset for a mix to draw from.
+
 Needs a build of solve-cli (GPU build recommended) and, except with --local,
 `hf auth login` with write access to the dataset.
 """
 
 import argparse
 import datetime
+import functools
 import gzip
 import json
 import os
@@ -42,9 +49,14 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
 PATH_RE = re.compile(r"^data/([A-Za-z0-9_-]+)/job-(\d+)\.jsonl\.gz$")
+THREE_PATH_RE = re.compile(r"^three/([A-Za-z0-9_-]+)/job-(\d+)\.jsonl\.gz$")  # three-player jobs (generator v7 on)
+THREE = "three-player"  # the name three-player solves are counted under, beside the situation lists
 REAL_PATH_RE = re.compile(r"^real/([A-Za-z0-9_-]+)/([A-Za-z0-9_-]+)/([A-Za-z0-9_-]+)\.jsonl\.gz$")
 REAL_FORMAT = "gtopen-real-range"
 BLOCK = 1 << 24
+MIX_SHIFT = 44  # a job number of generator v5 on: its game mix above this bit, a number of the block below
+EXIT_LATER = 3  # solve-cli datagen verify: this machine cannot check the file right now
+SITUATIONS_NAME_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 
 
 def load_config():
@@ -82,6 +94,8 @@ def cuda_env():
         for d in (os.path.expanduser("~/.local/cuda-nvrtc/nvidia/cuda_nvrtc/lib"), "/usr/local/cuda/lib64"):
             if os.path.isdir(d):
                 env["LD_LIBRARY_PATH"] = d + os.pathsep + env.get("LD_LIBRARY_PATH", "")
+    # where solve-cli remembers the published game mixes, wherever this script is started from
+    env.setdefault("GTOPEN_MIX_DIR", os.path.join(ROOT, "datagen_out", ".mix"))
     return env
 
 
@@ -96,6 +110,10 @@ def verify_file(cli, path, sample, max_vram=None):
         cmd += ["--max-vram", str(max_vram)]
     proc = subprocess.run(cmd, capture_output=True, text=True, env=cuda_env())
     lines = [l for l in proc.stdout.splitlines() if l.startswith("{")]
+    if proc.returncode == EXIT_LATER:
+        # nothing wrong with the upload: its game mix could not be read here (no network, or a mix that
+        # needs a newer build). Nothing is merged or rejected, and the next pass tries again.
+        raise ToolError(proc.stderr.strip()[-400:] or "solve-cli could not check the file right now")
     if not lines:
         raise ToolError(
             "solve-cli crashed while verifying (exit code %s): %s\n"
@@ -104,18 +122,107 @@ def verify_file(cli, path, sample, max_vram=None):
     return json.loads(lines[-1])
 
 
-def check_job(cli, login, job, local_jsonl, sample):
+def job_match(path):
+    """The match of a pooled job's path in the dataset, heads-up (data/) or three-player (three/), else None."""
+    return PATH_RE.match(path) or THREE_PATH_RE.match(path)
+
+
+def check_job(cli, login, job, local_jsonl, sample, three=False):
     errors = []
     base = block_base(cli, login)
-    if not (base <= job < base + BLOCK):
+    if not (base <= job % (1 << MIX_SHIFT) < base + BLOCK):
         errors.append(f"job {job} is outside {login}'s block")
     summary = verify_file(cli, local_jsonl, sample)
     if summary.get("contributor") not in (None, login):
         errors.append(f"header contributor {summary.get('contributor')!r} does not match folder {login!r}")
     if summary.get("job") not in (None, job):
         errors.append(f"header job {summary.get('job')} does not match file name {job}")
+    if (summary.get("players") == 3) != three:
+        errors.append("a three-player job belongs in three/<login>/ and a heads-up job in data/<login>/ "
+                      "(update GTOpen and restart the uploader)")
     errors += summary.get("errors", [])
     return errors, summary
+
+
+SIZE_EDGES_GB = (6, 12, 19)  # game sizes are counted in these bands of estimated GPU memory:
+                             # what 8 GB, 16 GB and 24 GB cards can hold (a card draws trees up to 80% of its memory)
+
+
+def size_band(tree_bytes):
+    """The band of an example's estimated tree size: "0-6", "6-12", "12-19" or "19+" (GB)."""
+    gb = tree_bytes / 1e9
+    lo = 0
+    for edge in SIZE_EDGES_GB:
+        if gb <= edge:
+            return f"{lo}-{edge}"
+        lo = edge
+    return f"{lo}+"
+
+
+def kinds_in(local_jsonl):
+    """What kinds of game a job file's examples are, for the pool's balance:
+
+    "spots": {list: count}, how many were drawn from each published situation
+    list (such an example names its situation as LIST/ID; one with random
+    ranges names none); "spot_types": {list: {pot type: count}}, the same by
+    pot type, because the big trees of a list (limped and single-raised pots)
+    fit few cards and a list's target must not be met with its small ones;
+    "sizes": {band: count} over every example that records its tree size
+    (generator 6 on), see size_band. The solves of a three-player job are
+    counted like a list of their own, under the name THREE."""
+    out = {"spots": {}, "spot_types": {}, "sizes": {}}
+    with open(local_jsonl, encoding="utf-8") as f:
+        for line in f:
+            if '"situation"' not in line and '"tree_bytes"' not in line:
+                continue
+            try:
+                record = json.loads(line)
+                name = str(record.get("situation") or "").split("/", 1)[0]
+                if record.get("type") == "example" and len(record.get("range") or []) == 3:
+                    name = THREE
+                size = record.get("tree_bytes")
+                pot_type = str(record.get("pot_type") or "unknown")
+            except (ValueError, AttributeError, TypeError):
+                continue  # not a record: the check of the file itself reports that
+            if name:
+                out["spots"][name] = out["spots"].get(name, 0) + 1
+                by_type = out["spot_types"].setdefault(name, {})
+                by_type[pot_type] = by_type.get(pot_type, 0) + 1
+            if isinstance(size, (int, float)) and not isinstance(size, bool) and size > 0:
+                band = size_band(size)
+                out["sizes"][band] = out["sizes"].get(band, 0) + 1
+    return out
+
+
+def spots_in(local_jsonl):
+    """How many of a job file's examples were drawn from each published situation list: {list: count}."""
+    return kinds_in(local_jsonl)["spots"]
+
+
+def add_spots(total, more):
+    """Add the counts of `more` to `total`, which may hold counts inside counts ({list: {pot type: n}})."""
+    for name, n in more.items():
+        if isinstance(n, dict):
+            add_spots(total.setdefault(name, {}), n)
+        else:
+            total[name] = total.get(name, 0) + n
+    return total
+
+
+def add_kinds(total, more):
+    """Add one file's kinds_in to a running total of the same shape."""
+    for key in ("spots", "spot_types", "sizes"):
+        add_spots(total.setdefault(key, {}), more.get(key) or {})
+    return total
+
+
+def set_kinds(event, kinds):
+    """Write a merge's kinds into its progress event: "spots" always, the finer counts when there are any."""
+    event["spots"] = kinds.get("spots") or {}
+    event["spot_types"] = kinds.get("spot_types") or {}
+    if kinds.get("sizes"):
+        event["sizes"] = kinds["sizes"]
+    return event
 
 
 def generator_of(local_jsonl):
@@ -134,8 +241,7 @@ def update_note(versions, current):
         return ""
     made = " and ".join(f"v{v}" for v in older)
     return (f"\n\nThese jobs were made with generator {made}. They are merged and count in full. "
-            f"Generator v{current} is out now: it adds the games people commonly play live (10% rake with "
-            "low caps, straddles, bigger opens, deeper stacks), so new jobs help most on it. When it suits "
+            f"Generator v{current} is out now, and the newest mix of games needs it. When it suits "
             "you, please update GTOpen (git pull, rebuild) and restart the generator. "
             "See docs/contribute-compute.md.")
 
@@ -187,11 +293,11 @@ def run_local(args):
                 total += 1
                 bad += bool(errors)
                 continue
-            m = re.match(r"^job-(\d+)\.jsonl$", name)
+            m = re.match(r"^job(3?)-(\d+)\.jsonl$", name)
             if not m:
                 continue
             login = os.path.basename(dirpath)
-            errors, summary = check_job(args.solve_cli, login, int(m.group(1)), path, args.sample)
+            errors, summary = check_job(args.solve_cli, login, int(m.group(2)), path, args.sample, three=bool(m.group(1)))
             diffs = ", ".join(f"#{r['index']} mean {r['mean_abs_diff']:.4f} max {r['max_abs_diff']:.4f}"
                               for r in summary.get("resolved", []))
             status = "ok " if not errors else "BAD"
@@ -258,6 +364,12 @@ def save_progress(api, repo, progress, message):
         by[e["contributor"]] = by.get(e["contributor"], 0) + e["examples"]
     progress["contributors"] = dict(sorted(by.items(), key=lambda kv: -kv[1]))
     progress["real_examples"] = sum(e["examples"] for e in events if e.get("kind") == "real")
+    kinds = {"spots": {}, "spot_types": {}, "sizes": {}}
+    for e in events:
+        add_kinds(kinds, e)
+    progress["spots"] = dict(sorted(kinds["spots"].items()))  # examples drawn from each published situation list
+    progress["spot_types"] = {name: dict(sorted(by.items())) for name, by in sorted(kinds["spot_types"].items())}
+    progress["sizes"] = kinds["sizes"]                        # examples by size band (generator 6 on)
     progress["go_no_go_examples"] = cfg["go_no_go_examples"]
     progress["goal_examples"] = cfg["goal_examples"]
     progress["updated"] = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
@@ -455,11 +567,53 @@ def header_examples(api, repo, path):
         gz = hf_hub_download(repo, path, repo_type="dataset", cache_dir=stage)
         with gzip.open(gz, "rt", encoding="utf-8") as f:
             head = json.loads(f.readline())
-            if isinstance(head.get("examples"), int):
+            # a three-player job's header also counts the examples its machine had to leave out
+            if isinstance(head.get("examples"), int) and not THREE_PATH_RE.match(path):
                 return head["examples"]
             return sum(1 for line in f if json.loads(line).get("type") == "example")
     finally:
         shutil.rmtree(stage, ignore_errors=True)
+
+
+SPOTS_FROM = "2026-11-21T01:53:00+00:00"  # game mix 2, the first to draw from a situation list, was published then
+
+
+def file_kinds(api, repo, path):
+    """kinds_in for a job file on main; nothing to read for a job of a mix before the lists."""
+    m = job_match(path)
+    if not m or int(m.group(2)) >> MIX_SHIFT < 2:
+        return {}
+    from huggingface_hub import hf_hub_download
+    stage = tempfile.mkdtemp(prefix="gtopen-spots-")
+    try:
+        gz = hf_hub_download(repo, path, repo_type="dataset", cache_dir=stage)
+        plain = os.path.join(stage, "job.jsonl")
+        with gzip.open(gz, "rb") as src, open(plain, "wb") as dst:
+            shutil.copyfileobj(src, dst)
+        return kinds_in(plain)
+    finally:
+        shutil.rmtree(stage, ignore_errors=True)
+
+
+def backfill_spots(api, repo, progress):
+    """Count the situation-list examples of merges that an older validator recorded without them, or
+    without their pot types."""
+    filled = 0
+    for e in progress.get("events", []):
+        if "pr" not in e or e.get("kind") == "real" or (e.get("time") or "") < SPOTS_FROM:
+            continue
+        if "spots" in e and ("spot_types" in e or not e["spots"]):
+            continue  # counted, by pot type too (or it holds no spots to split)
+        try:
+            added, other = patiently(pr_changes, api, repo, e["pr"])
+            mine = [p for p in added + other if job_match(p) and job_match(p).group(1) == e["contributor"]]
+            if not mine:
+                continue  # its files could not be listed: look again on a later pass
+            set_kinds(e, functools.reduce(add_kinds, (patiently(file_kinds, api, repo, p) for p in mine), {}))
+            filled += 1
+        except Exception as err:
+            print(f"   could not count the situation examples of PR #{e['pr']}: {type(err).__name__}: {err}")
+    return filled
 
 
 def merged_pr_events(api, repo, pr):
@@ -492,7 +646,7 @@ def merged_pr_events(api, repo, pr):
             raise  # asked to slow down: the caller waits and reads this pull request again
         added, other = [], []
     for path in added + other:  # it was merged, so the validator saw that it only adds files
-        m, real = PATH_RE.match(path), REAL_PATH_RE.match(path)
+        m, real = job_match(path), REAL_PATH_RE.match(path)
         if m or real:
             groups.setdefault(((m or real).group(1), "real" if real else "pool"), []).append(path)
     counts = {}  # (login, kind) -> (jobs, examples)
@@ -512,6 +666,8 @@ def merged_pr_events(api, repo, pr):
                  "contributor": login, "jobs": jobs, "examples": examples, "pr": pr.num}
         if kind == "real":
             event["kind"] = "real"
+        elif (login, kind) in groups:
+            set_kinds(event, functools.reduce(add_kinds, (file_kinds(api, repo, p) for p in groups[(login, kind)]), {}))
         events.append(event)
     return events
 
@@ -595,10 +751,10 @@ def run_prs(args):
                 if not new:
                     errors.append("no new files")
                 for n, path in enumerate(new):
-                    m, real = PATH_RE.match(path), REAL_PATH_RE.match(path)
+                    m, real = job_match(path), REAL_PATH_RE.match(path)
                     if not m and not real:
-                        errors.append(f"unexpected file {path} (only data/<login>/job-<n>.jsonl.gz "
-                                      "and real/<login>/<set>/<game>.jsonl.gz)")
+                        errors.append(f"unexpected file {path} (only data/<login>/job-<n>.jsonl.gz, "
+                                      "three/<login>/job-<n>.jsonl.gz and real/<login>/<set>/<game>.jsonl.gz)")
                         continue
                     gz = patiently(hf_hub_download, repo, path, repo_type="dataset", revision=rev, cache_dir=stage)
                     plain = os.path.join(stage, f"file-{n}.jsonl")
@@ -608,11 +764,12 @@ def run_prs(args):
                         login = real.group(1)
                         errs, summary = check_game(args.solve_cli, login, real.group(2), real.group(3), plain,
                                                    args.sample, args.real_max_vram, set(cfg.get("real_contributors", [])))
-                        jobs.append((login, "real", summary.get("examples", 0)))
+                        jobs.append((login, "real", summary.get("examples", 0), {}))
                     else:
                         login, job = m.group(1), int(m.group(2))
-                        errs, summary = check_job(args.solve_cli, login, job, plain, args.sample)
-                        jobs.append((login, "pool", summary.get("examples", 0)))
+                        errs, summary = check_job(args.solve_cli, login, job, plain, args.sample,
+                                                  three=bool(THREE_PATH_RE.match(path)))
+                        jobs.append((login, "pool", summary.get("examples", 0), kinds_in(plain)))
                         versions.append(generator_of(plain))
                     errors += [f"{path}: {e}" for e in errs]
             finally:
@@ -648,6 +805,8 @@ def run_prs(args):
                          "examples": sum(j[2] for j in mine), "pr": pr.num}
                 if kind == "real":
                     event["kind"] = "real"  # jobs = game files here
+                else:
+                    set_kinds(event, functools.reduce(add_kinds, (j[3] for j in mine), {}))
                 events.append(event)
             # Count it now: a validator closed part-way through a pass must not leave merges uncounted.
             try:
@@ -662,9 +821,11 @@ def run_prs(args):
             try:
                 progress = load_progress(api, repo)
                 filled = backfill_times(api, repo, progress)
-                if filled:
-                    save_progress(api, repo, progress, f"progress: merge times for {filled} older entries")
-                    print(f"progress.json: added merge times to {filled} older entries")
+                counted = backfill_spots(api, repo, progress)
+                if filled or counted:
+                    save_progress(api, repo, progress, f"progress: merge times for {filled} older entries, "
+                                                       f"situation examples for {counted}")
+                    print(f"progress.json: added merge times to {filled} older entries, situation examples to {counted}")
                     graph(progress)
             except Exception as err:
                 print(f"   could not check older entries' merge times: {type(err).__name__}: {err}")
@@ -676,6 +837,37 @@ def main():
         real_main()
     except ToolError as e:
         sys.exit(f"stopped, nothing was merged or rejected: {e}")
+
+
+def publish_situations(args):
+    """Put a situation list (from `solve-cli datagen situations`) into the dataset as situations/<list>.jsonl."""
+    import hashlib
+    with open(args.publish_situations, "rb") as f:
+        data = f.read()
+    try:
+        head = json.loads(data.split(b"\n", 1)[0])
+    except ValueError:
+        head = {}
+    name = head.get("list") if isinstance(head, dict) else None
+    if head.get("format") != "gtopen-situations" or not isinstance(name, str) or not SITUATIONS_NAME_RE.match(name):
+        sys.exit(f"{args.publish_situations} is not a situation list (make it with  solve-cli datagen situations)")
+    sha = hashlib.sha256(data).hexdigest()
+    path = f"situations/{name}.jsonl"
+    part = json.dumps({"kind": "situations", "share": 0.5, "list": name, "sha256": sha})
+    if args.dry_run:
+        print(f"--- dry run: {args.repo} was not changed ({path} would be {len(data)} bytes, "
+              f"{head.get('situations')} situations)")
+    else:
+        from huggingface_hub import HfApi
+        api = HfApi()
+        if api.file_exists(args.repo, path, repo_type="dataset"):
+            # a mix names a list by its exact bytes: a changed file would stop every generator on that mix
+            sys.exit(f"{args.repo} already has {path}: a published list is never changed. Give the new one another name.")
+        api.upload_file(path_or_fileobj=data, path_in_repo=path, repo_id=args.repo, repo_type="dataset",
+                        commit_message=f"Situation list {name} ({head.get('situations')} situations)")
+        print(f"{args.repo}: {path} written")
+    print("the part for a new mix in tools/datagen/mixes.json (set the share):")
+    print(part)
 
 
 def real_main():
@@ -698,9 +890,14 @@ def real_main():
     ap.add_argument("--publish-notes", action="store_true",
                     help="write the real-range notes into the dataset (real/README.md and a section of the "
                          "dataset card) and stop; with --dry-run, print the card instead")
+    ap.add_argument("--publish-situations", metavar="FILE",
+                    help="put a situation list (from `solve-cli datagen situations`) into the dataset as "
+                         "situations/<list>.jsonl and stop; with --dry-run, only check it")
     args = ap.parse_args()
     if args.publish_notes:
         return publish_notes(args)
+    if args.publish_situations:
+        return publish_situations(args)
     if args.recount:
         from huggingface_hub import HfApi
         progress = recount(HfApi(), args.repo, args.dry_run)

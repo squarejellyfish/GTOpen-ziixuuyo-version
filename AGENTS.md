@@ -33,6 +33,7 @@ cargo build --release -p server --features gpu   # the desktop: native Windows +
 GTOpen.cmd                                       # Windows launcher: builds, puts nvrtc on PATH, serves :3737, opens the browser
 cargo test --release -p solver                   # full suite; keep green
 cargo test --release --features gpu --test gpu --test preflop_gpu -- --test-threads=1   # GPU equivalence suites
+cargo test --release --features gpu -p solver --lib multiway -- --ignored --test-threads=1   # three-player GPU tests (ignored without a card)
 ```
 
 - Home desktop (2026-09): Windows 11, Ryzen 5950X (16 solver threads), 128 GB,
@@ -121,12 +122,32 @@ game). Config shape (see `PreflopConfig` in
   it faces as a note in brackets ("2.75x", or "3x + callers" when
   `caller_extra` added the callers' money); `web/js/preflop_actions.js`,
   `node tools/test_preflop_actions.mjs`.
+- Seat names come from the page (`positionsFor` in `web/js/seat_names.js`,
+  `node tools/test_seat_names.mjs`); the engine treats them as plain labels.
+  The seat before HJ is `LJ` (UTG when it is the first seat). Up to 1.14.3 it
+  was `MP` at 7 and 8 players, and older saves, sessions and scenarios still
+  say so: the page reads them as LJ on arrival (`readSeatView`,
+  `readSeatGame`, `readSeatScenario`, hooked in `web/js/api.js`), nothing on
+  disk changes. Nine players keep MP (the seat before LJ). The straddling
+  seat shows as "UTG (str)" in the Preflop Lab's results and in Browse's
+  preflop boxes (`straddleLabel`); that is display only, because the page
+  tells seats apart by name.
 - `max_raises` counts ALL raises (open=1 … 5-bet=4). Re-raise TO = to_call ×
-  mult, min-raise clamped; sizes ≥ 85% of stack become jams.
+  mult, min-raise clamped; sizes ≥ `allin_threshold` of the stack become
+  jams (API default 0.85). The form sets it with "Jam if a raise commits
+  over [30] % of stack": 30 for new games and the built-in scenarios, sent a
+  hair above (0.300000001) so a raise to exactly 30% stays a raise; empty
+  sends 1 (off); a scenario saved before the box existed keeps 85
+  (`web/js/preflop_jam.js`, `node tools/test_preflop_jam.mjs`).
+- The last raise `max_raises` allows can never be re-raised, the all-in
+  included, so it always sees a flop when called and a solve raises hands it
+  would otherwise call with. To study a raise, allow one more than it; with
+  the jam rule that extra raise is usually just an all-in. See "The raise
+  cap" in `docs/technical_reference.md`.
 - Per-seat overrides: `open_raises_by_seat`/`raise_mults_by_seat` (len-6 lists
   of lists; empty inner list = use global). Lets one seat explore a size menu
   while others stay pinned. `call_only_seats` bans raising for listed seats.
-- `realization`: new UI scenarios use "leafnet" with `leaf_net: "v3"`
+- `realization`: new UI scenarios use "leafnet" with `leaf_net: "v4"`
   ("learned flop values", on by default since 2026-11): the balanced model
   plus a net's correction at heads-up flop leaves, trained on exact flop
   solves. Unticked, and always with ICM payouts, they use "balanced"
@@ -155,6 +176,15 @@ game). Config shape (see `PreflopConfig` in
   blind ante" in `docs/technical_reference.md`; tests in
   `crates/solver/src/preflop/bb_ante_tests.rs` and
   `node tools/test_preflop_ante.mjs`.
+- Splash pots: `splash` (default 0, the form's Splash box) is money the card
+  room adds to the pot before the deal. No seat pays it: it is in every
+  node's `pot` and in no seat's `invested`, so never rebuild a pot by summing
+  `invested` (use the node's `pot`, or `pot_of`). The winner of the hand
+  takes it, a preflop fold-out included; it is raked with the pot; not with
+  ICM. Saves as `GTOPREFLOPA` (v10). See "Splash pots" in
+  `docs/technical_reference.md`; tests in
+  `crates/solver/src/preflop/splash_tests.rs` and
+  `node tools/test_preflop_splash.mjs`.
 - New games use `coupled_deck_v1` for 3+ live-player leaves: 1,024 deterministic
   latent-strength samples (seed 90210), whole-pot shares net configured rake,
   no positional realization multiplier. This is not a shared physical deal;
@@ -204,11 +234,21 @@ over-limps regs. Range ORDER comes from `preflop/reference.rs` (a clean
 with `cargo run --release -p solver --example reference_order`), blended
 toward raw card appeal by naiveté — never from the current solve.
 
-### Canonical GTO charts (Range Lab data)
+The player-model editor paints these ranges by hand ("The ranges this player
+plays"). Its brush is a mix: a percent each for call, raise and jam, the rest
+folds (checks where checking is free), and a click or drag gives every hand
+exactly that mix. A name (FOLD / CALL / RAISE / JAM) sets a brush that only
+does that; right-click copies a hand's mix into the brush. A `BucketPolicy`
+already stores `call` / `raise` / `jam` per class, so this is page-only
+(`web/js/preflop_brush.js`, `node tools/test_preflop_brush.mjs`).
+
+### Pre-solved GTO charts (Range Lab data)
 
 The Preflop Lab's "Ranges from" choice can walk ready-made charts instead of
-solving. The app calls them "Canonical GTO charts" everywhere a user reads
-(never "Range Lab", which nobody outside the project knows); they come from
+solving. The app calls them "Pre-solved GTO charts" everywhere a user reads
+(never "Range Lab", which nobody outside the project knows, and no longer
+"Canonical GTO charts"); the other choice reads "GTOpen's solver (Leafnet
+model)". The charts come from
 Pan's Range Lab trainer and code names keep `rangelab`
 (`web/js/rangelab_ref.js`, `crates/server/src/rangelab.rs`). The data
 is private and is NEVER committed (this repo is public): the
@@ -247,6 +287,108 @@ web UI at :3737 drives all of it. `/api/stop` returns when the solve has ended;
 a stopped solve measures its exploitability once more, so `exploit_pct` and the
 last `history` point belong to the iteration it stopped at.
 
+Three-player postflop (`crates/server/src/multiway_api.rs`, solver in
+`crates/solver/src/multiway/`): `/api/mw/spot` takes `{board, ranges[3],
+starting_pot, stacks[3], sizes[3 streets]{bet, raise}, rake_pct, rake_cap,
+max_raises, allin_threshold (a percent), add_allin, seats[3]?, icm?}`;
+`/api/mw/solve` (adds `engine`: `auto|gpu|cpu`, `algorithm`), `stop`, `status`
+(echoes `spot_request`), `node {path}` and `exploit {path, exploiter}` in the
+heads-up reply shapes with three `players` (plus `put`, `live`, `ev_skipped`),
+`save|load {name}`, `saves`. No locks, runouts or reports. ONE postflop spot is
+loaded at a time: `/api/spot`, `/api/load`, `/api/mw/spot` and `/api/mw/load`
+each drop the other kind's session. Per-hand `eq` is showdown equity against
+both other ranges; EVs are pot-share, so the three range EVs sum to the pot
+without rake. On big trees EVs at root-street nodes are cut back (`ev_skipped`:
+`others` = actor only, `all` = none). The page (`web/js/api.js`) routes the
+same calls by which kind is loaded; the Players switch on Setup/Solve Postflop picks
+the kind to build (`node tools/test_three_players.mjs`).
+
+Player models after the flop (`PostflopStats`, `crates/solver/src/query.rs`;
+used only by Play as model, `/api/profile_locks`, and vs-villain reports):
+`cbet[3]`, `fold_to_bet[3]`, `raise_bet`, then `lead` (bets first into the
+player who made the last bet or raise and has not checked since) and `stab`
+(bets without the initiative once that player checked, this street or by
+checking the last one through, or when nobody raised), and `bet_pct`, the
+usual bet in percent of the pot: all bet and raise mass goes to the size on
+the menu nearest to it (a raise is measured against the pot after the call;
+a tie goes to the smaller size), and each hand first moves all its solved
+betting onto that size, so who bets follows the solve at any size. All three
+are optional: without them `donk` serves both rates and `bet_size`
+("min" / "max") picks the smallest or largest size, which is how every
+profile saved before 2026-11-29 keeps playing until it is edited. The
+built-in types carry all three (judgment, not measured); the "Data ·" types
+do not. Page logic: `web/js/postflop_context.js`,
+`node tools/test_postflop_context.mjs`; solver tests in
+`crates/solver/tests/postflop_profile.rs`.
+
+Position names of a two-player spot (BB, BTN; `web/js/positions.js`,
+`node tools/test_positions.mjs`): `/api/spot` takes an optional
+`positions: [first to act, last to act]`. They are labels only, never part of
+the tree or the page's spot fingerprint. The server keeps them on the
+session's `spot_request` (echoed by `/api/status`), `POST /api/spot/positions
+{positions}` renames the loaded spot without a rebuild, and `/api/save` writes
+them to the save header (`Solver::positions`; older saves load without). The
+page fills them from a Preflop Lab export or the two SETUP boxes, and Browse
+(`posLabel`) falls back to OOP / IP for a player with no name.
+
+Hover tips on the hand grids (the Browse combo popup `#hand-pop` and the
+Preflop Lab cell tip) are placed by `web/js/tip_place.js`
+(`node tools/test_tip_place.mjs`): inside the grid's own panel, so never over
+the panel beside it; never on the hovered hand; on a side that covers no hand
+of the range when there is one (`.cell.empty` is free space), else on the
+usual side (Browse right, Lab below) unless another covers two hands less.
+
+Text on the hand grids (`.cell .tag` the name, `.cell .sub` the number) is
+plain black or plain white, no outline and no shadow (the user's choice,
+2026-11-29): `web/js/cell_text.js` (`node tools/test_cell_text.mjs`) picks the
+one that reads better on what the cell shows behind that piece of text, and
+splits the letters only where no single colour reads (half on a bright bar,
+half on the dark cell). It reads the `.bars` / `.fill` inline styles the grid
+code wrote, so a grid only calls `paintGridText(grid)` after painting (or
+`paintCellText(cell)`); a new way of filling a cell must stay readable from
+those inline sizes and colours. The EV / EQ combo tiles use `textOn(colour)`.
+
+Tablets and unfolded foldable phones get the desktop page, not the
+narrow-window one (the user's wish, 2026-12-01): `web/js/viewport.js`
+(`node tools/test_viewport.mjs`), a plain script in `<head>`, sets the
+viewport tag to `width=1640` when the screen's short side is 600 CSS pixels
+or more and the screen is narrower than that, so the browser lays the desktop
+page out and shrinks it to fit. 1640 sits above the widest narrow-window rule
+in `app.css` (1600px); a wider rule needs that number raised, and the test
+says so. Normal phones keep `width=device-width`; desktop browsers ignore the
+tag. When the screen changes under an open page (the phone is unfolded), the
+tag names the fitting scale once so the browser zooms out to the whole page.
+
+The page opens on the Preflop Lab (the user's wish, 2026-12-03), whatever the
+server holds: `web/js/start_tab.js` (`node tools/test_start_tab.mjs`). Only a
+refresh of the page keeps the tab it was on (kept in `sessionStorage`, read
+with the navigation type `reload`), and a `/#line=...` link opens Browse.
+Do not send a fresh open to another tab because a solve is finished.
+
+Browse's WHY view (why a hand bets; `crates/solver/src/reasons.rs`,
+`crates/server/src/why.rs`, `web/js/why.js`): with both strategies fixed a
+hand's value is linear in the other player's reach, so `POST /api/why {path,
+base?, target?, groups}` runs the EV traversal once per piece of that range (a
+combo with its suit twins) on the check child and on each reply to the bet,
+and returns per hand the bet-minus-check EV split into eight `parts` (gains
+value / denial / bluff / draw; costs lost / pays / bloat / raised, by the
+reply, its sign and who is ahead on raw equity) plus `who`: which of the
+caller's `groups` (one label per hand of the other player, in `/api/node`
+order; the page sends its own hand types) each part comes from. The parts sum
+to the EV gap `/api/node` shows, to rounding (`cargo test --release -p solver
+--test reasons`). `target` defaults to the bet or raise used most, `base` to
+the check or call. It is refused (409) while a solve runs. The work is done
+in short turns so Browse keeps answering; `GET /api/why/progress` is `{running,
+done, total}`; only the newest request is worked on, one in flight ends with a
+409 if the iteration, the locks or the loaded spot change, and the last eight
+answers are kept. A flop is hundreds of pieces (minutes on a few threads), a
+turn or river seconds. Two players only. The page's words, hand-type lines
+and colours are in `web/js/why.js` (`node tools/test_why.mjs`); the bars draw
+value, bluff, denial, draw in that order because red beside orange is hard to
+tell apart for colour-blind readers. The reason word in a cell sits bottom
+left (`.matrix.why`), which `cell_text.js` reads from the style sheet
+(`remeasureGridText`).
+
 Size sweeps ("dynamic sizing", `crates/server/src/sweep.rs`,
 `crates/solver/src/size_sweep.rs`): `/api/reports/run` with
 `"sweep": {"player": 0|1, "sizes": [25,33,50,75,125], "target": 0.15,
@@ -263,6 +405,18 @@ the EV gap is within the two solves' summed exploitability. The sweep file has
 sweep deletes them. `"boards": [...]` replaces the canonical flop subset (any
 report; Browse uses it for one board). A villain lock works (`villain.player`
 must not be the swept player): the hero re-adapts on every size.
+
+Browse's "find best size" box (`initBrowseBestSize` in `web/js/best_size.js`)
+shows a thin progress bar while its one-board sweep runs. `/api/reports/status`
+only says which solve is running (`step`: "size 50% (3/5)", then "refine 62%
+(1/3)") and its `seconds` moves only when a solve starts, so the page works the
+bar and the minutes out itself (`sweepProgress`,
+`node tools/test_best_size_progress.mjs`): finished solves out of sizes +
+`refine`, plus the clock inside the running solve. No refinement runs when the
+best size is at an edge, so the result can show with the bar near 60%. The box
+and the sweep's Reports view name the players by seat (BB, BTN) when the
+sweep's saved `spot.positions` has them, else OOP / IP; the saved name ends in
+the bettor's name ("Find best size JsTh6d BB").
 
 ## The standard study recipe (used for everything in gtopen-studies)
 

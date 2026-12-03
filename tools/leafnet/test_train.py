@@ -51,7 +51,8 @@ class Snapshot:
         self.dir, self.device, self.n_train = folder, "cpu", len(tr)
         self.n_in, self.n_out = N_IN, 2 * NC
         mu, sd = x[tr].mean(axis=0), x[tr].std(axis=0)                 # inputs normalized as the harness does
-        self.x_train = torch.from_numpy((x[tr] - mu) / np.where(sd < 1e-3, 1.0, sd)).half()
+        self.mu, self.sd = mu.astype(np.float32), np.where(sd < 1e-3, 1.0, sd).astype(np.float32)
+        self.x_train = torch.from_numpy((x[tr] - self.mu) / self.sd).half()
         self.w_train = torch.from_numpy(w.reshape(n, -1)[tr].astype(np.float32)).half()
         resid = np.zeros((n, 2 * NC), np.float32) if resid is None else resid
         self.r_train = torch.from_numpy(resid[tr]).half()
@@ -206,6 +207,13 @@ class PlayFloorWeights(unittest.TestCase):
         half = train.teacher_tag(dict(train.CONFIG, play_floor=0.5))
         self.assertEqual(len({base, real, every, half}), 4)
         self.assertTrue(real.startswith(base))
+        # with the floor kept out of the teachers they are the usual ones, cache names and all
+        only_net = train.for_teachers(dict(train.CONFIG, play_floor=1.0, play_floor_teachers=False))
+        self.assertEqual(train.teacher_tag(only_net), base)
+        self.assertEqual(only_net["play_floor"], 0.0)
+        cfg = dict(train.CONFIG, play_floor=1.0)
+        self.assertIs(train.for_teachers(cfg), cfg)
+        self.assertTrue(train.CONFIG["play_floor_teachers"])
 
 
 class Budget:
@@ -262,3 +270,28 @@ class PlayFloorTraining(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+@unittest.skipIf(torch is None, "needs torch")
+class BalanceTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+
+    def snapshot(self, split=None, train_index=None):
+        n = 6
+        rng = np.full((n, 2, NC), 0.5, np.float32)
+        return Snapshot(self.tmp, rng, np.ones((n, 2, NC), np.float32), np.full(n, 5), split=split, train_index=train_index)
+
+    def test_the_rows_follow_the_training_split(self):
+        data = self.snapshot(split=[0, 1, 0, 2, 0, 0], train_index=[0, 2, 3])
+        np.save(os.path.join(self.tmp, "balance.npy"), np.arange(6, dtype=np.float32) + 1)
+        np.testing.assert_array_equal(train.balance_rows(data), [1, 5, 6])  # training rows 0, 2, 4, 5; keeps the 1st, 3rd, 4th
+
+    def test_on_without_weights_is_refused(self):
+        data = self.snapshot()
+        with self.assertRaises(SystemExit):
+            train.balance_rows(data)
+
+    def test_off_by_default(self):
+        self.assertFalse(train.CONFIG["balance"])
+

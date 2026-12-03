@@ -1,10 +1,11 @@
 //! CUDA report continuation tests and a manual adaptation benchmark.
+use solver::{gpu::GpuSolver, query::PostflopStats};
+
 use super::*;
-use solver::gpu::GpuSolver;
-use solver::query::PostflopStats;
 
 fn reference(board: &str, small: bool, storage: Storage) -> Solver {
-    let mut cfg: SpotConfig = serde_json::from_str(include_str!("../../../bench_spot.json")).unwrap();
+    let mut cfg: SpotConfig =
+        serde_json::from_str(include_str!("../../../bench_spot.json")).unwrap();
     cfg.board = board.into();
     cfg.tree.rake_pct = 0.05;
     cfg.tree.rake_cap = 3.0;
@@ -28,6 +29,9 @@ fn warm_and_lock(s: &mut Solver, iterations: u32) {
         raise_bet: 8.0,
         donk: 10.0,
         bet_size: "min".into(),
+        lead: None,
+        stab: None,
+        bet_pct: None,
         contextual_betting: None,
     };
     assert!(s.lock_profile(1, &profile, Some(1)).unwrap().locked > 0);

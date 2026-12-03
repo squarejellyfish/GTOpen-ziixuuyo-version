@@ -10,7 +10,7 @@ The details behind the [README](../README.md)'s tour: units, preflop sizes and v
 
 ## Preflop Lab
 
-**Ranges from.** Leave this on **GTOpen's solver** to work out the ranges for the game you set up. The other choice, **Canonical GTO charts**, shows ready-made charts in place of a solve. The chart files are not part of GTOpen, so that choice only works if you have them on your computer.
+**Ranges from.** Leave this on **GTOpen's solver (Leafnet model)** to work out the ranges for the game you set up. The other choice, **Pre-solved GTO charts**, shows ready-made charts in place of a solve. The chart files are not part of GTOpen, so that choice only works if you have them on your computer.
 
 ### Raise sizes
 
@@ -22,13 +22,13 @@ The details behind the [README](../README.md)'s tour: units, preflop sizes and v
 
 **Ante.** The **Paid by** choice beside the Ante box says who pays it: each seat, or the big blind for the whole table, as in most tournaments. The ante is paid on top of the stack either way.
 
-**UTG straddle.** Enable **UTG straddle** and enter its size (default **2 bb**, tables of 3 to 9 players). The next seat acts first and the straddler keeps the final check/raise option. All sizes stay in the original big blind: a 2 bb straddle needs an ordinary opening raise of at least 4 bb. [Straddle rules and model limitations](utg-straddles.md).
+**Straddle.** Pick one in the **Straddle** list and enter its size (default **2 bb**, tables of 3 to 9 players): the first seat (UTG), two or three straddles in a row from UTG, the button with the small blind acting first, the button with UTG acting first, or another seat. The line under the list says who posts, who acts first and the smallest legal open, and opens to change who posts, who acts first and each amount. The last straddler acts last before the flop and keeps the final check/raise option. All sizes stay in the original big blind: a 2 bb straddle needs an ordinary opening raise of at least 4 bb. [Straddle types, rules and limits](straddles.md).
 
 ### How hands are valued
 
 The Preflop Lab does not play out the flop, turn and river. It estimates what each hand is worth once the flop comes:
 
-- **Two-player flops** use **learned flop values**: a neural net (the leaf net, `cache/leaf_net_v3.bin`) trained on exact flop solves. It values hands by how they play after the flop and counts rake on the final pot.
+- **Two-player flops** use **learned flop values**: a neural net (the leaf net, `cache/leaf_net_v4.bin`) trained on exact flop solves. It values hands by how they play after the flop and counts rake on the final pot.
 - **Pots with three or more players, all-in pots and games with tournament payouts** use a simpler estimate.
 - **Blockers** are on for every new cash game: each hand accounts for the cards it takes away from the other players' ranges.
 
@@ -44,7 +44,7 @@ Before you build, the lab shows how much RAM and GPU memory the game needs and w
 
 ### Tournament payouts (ICM)
 
-Tick **tournament payouts (ICM)** under the rake boxes and choose the stage. The rest (players at other tables, their stacks, your own payout list) sits under **Advanced tournament settings**. Games solve on the GPU or CPU, from final tables to a 1,000-player bubble. A flop sent to the postflop solver from a tournament game keeps its payouts, and the Setup and 3-Way pages have the same tick box. [ICM details](technical_reference.md#icm-payoffs-tournaments).
+Tick **tournament payouts (ICM)** under the rake boxes and choose the stage. The rest (players at other tables, their stacks, your own payout list) sits under **Advanced tournament settings**. Games solve on the GPU or CPU, from final tables to a 1,000-player bubble. A flop sent to the postflop solver from a tournament game keeps its payouts, and the Setup/Solve Postflop page has the same tick box, for two or three players. [ICM details](technical_reference.md#icm-payoffs-tournaments).
 
 ### Player models
 
@@ -60,18 +60,24 @@ The solver works on a spot in proportion to how often hands reach it. The ranges
 
 To study such a line, give that seat a player model that takes the action, then solve again. **How to study this line**, beside the title of such a spot, lists the steps for that exact action: which player type to pick, which tab and brush of its editor to use, then RE-SOLVE. The result is how to play against that player, not the equilibrium of the original game.
 
-## Browse
+## Browse Postflop
 
 - **Lock box.** Click or drag hands in the grid (none picked means the whole range), type how often they take each action, and press **LOCK**. For a whole range, **Scale**, **Least EV loss** and **Least exploitable** are three ways to choose which hands shift; hover each to read what it does.
 - **Lock by group.** Set FILTERS (top pair, flush draws, one suit) and choose "the hands your filters show".
-- **Locks list.** Above the grid, each lock says who, where and what. Click one to go there, or remove it. Undo and redo lock edits with the buttons or Ctrl+Z / Ctrl+Shift+Z.
+- **Locks list.** On the HANDS OF line above the grid, each lock is a chip that says who, where and what. Click one to go there, or remove it with its ×. Undo and redo lock edits with the buttons or Ctrl+Z / Ctrl+Shift+Z.
 - **After a lock,** an amber **OLD SOLVE** line reminds you the strategy on screen is from before the lock, until you press **RE-SOLVE** (both players adjust) or **EXPLOIT** (the best reply, at once).
-- **Play as model.** With a flop sent from the Preflop Lab, a seat's player model can be locked onto every one of its postflop decisions.
+- **WHY.** The view after EXPLOIT shows why each hand bets. The colored part of a hand is how often it bets, colored by what the bet gains over a check: value (worse hands put money in), bluff (better hands fold), denial (worse hands fold instead of seeing a free card) and draw (a bigger pot for when it hits). Hover a hand for its gains and costs and the hands they come from. The **WHY** tab beside HANDS tells it one line per kind of hand. The numbers are exact: they add up to the difference between the hand's two EVs. With several sizes, click a size's tile to explain that one; facing a bet, WHY explains the raise compared with the call. A flop takes a minute or two, later streets seconds. Two-player spots only, and not while a solve runs.
+- **Play as model.** With a flop sent from the Preflop Lab, a seat's player model can be locked onto every one of its postflop decisions. Once on, the model is the first chip in the locks list. Click it for **trust the read**: the slider, SWEEP and the sweep curve drop down over the grid, and close again with the chip, the × or Esc.
+  - The page remembers which Preflop Lab hand a spot came from (the last 20 sent from this browser), so the preflop boxes in the ribbon and Play as model are still there after a page refresh, a restart or loading a saved solve.
+  - The model's **postflop tendencies** (in the player editor) are used only here and in a vs-villain report. Without Play as model the seat plays the flop like a solver.
+  - **Lead %** is how often the player bets first into whoever made the last bet or raise. **Stab %** is how often they bet once that player has checked, or when nobody raised.
+  - **Usual bet, % of pot** puts their bets and raises on the nearest size on your menu. A player set to 75 shoves only when all-in is the nearest size.
+  - A model saved before these boxes has one number for lead and stab and always uses the smallest or the largest size. It plays as it did until you edit it.
 - **Find best size** (Actions panel, at OOP's first flop decision or IP's after a check) searches for the best single bet size on the current board.
 
-## Reports
+## Postflop Reports
 
-Reports use the configuration in **Postflop Setup & Solve** and solve each flop independently. You do **not** need to build a tree or solve first just to generate a report.
+Reports use the configuration in **Setup/Solve Postflop** and solve each flop independently. You do **not** need to build a tree or solve first just to generate a report.
 
 - **Standard report sizes** replaces Setup's bet menu with a shared report menu. Turn it off to use your Setup sizes.
 - **Vs modeled villain** applies one available player model from the Preflop export. It does not copy Browse's manual locks or lock both players. The current selection prefers OOP when both players have models.
@@ -92,7 +98,7 @@ Files stay in the repository's `saves/` directory:
 | `saves/scenarios/` | Preflop Lab scenarios |
 | `saves/profiles/` | Saved player models |
 | `saves/reports/` | Reports and their per-node summaries |
-| `saves/3way/` | 3-way solves |
+| `saves/3way/` | Three-player postflop solves (they show in the same saved-solves list, marked "3 players") |
 
 Saved solves use GTOpen's own format.
 
@@ -102,4 +108,4 @@ Saved solves use GTOpen's own format.
 - **Preflop** uses an approximate continuation model (see [How hands are valued](#how-hands-are-valued)). It does not solve the full multiway game through the river, and overlapping tight ranges in pots of three or more can still expose card-removal errors. [Model details](technical_reference.md#preflop-continuation-model).
 - **Rare preflop lines are not solved**; see [Lines the solution never plays](#lines-the-solution-never-plays).
 - **Player models** combine observations and inference. Sparse or unsupported situations need estimates; a dataset label is not proof that every displayed hand frequency was observed.
-- **3-way postflop** is in beta.
+- **3-way postflop** is in beta. Set **Players** to 3 on the Setup/Solve Postflop page. Node locking, find best size, the runouts report and Reports are for two players only for now.

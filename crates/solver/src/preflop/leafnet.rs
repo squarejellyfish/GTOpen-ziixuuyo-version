@@ -12,14 +12,31 @@
 //! output is the mean of the members' outputs. Nets trained the same way
 //! from different seeds disagree at a solve's leaves by about as much as
 //! they improve on each other, and their mean is steadier and scores better.
-use super::equity::NUM_CLASSES;
-use super::leaf_total::TotalRule;
+//!
+//! Two input layouts. The first is the 686 inputs of [`LeafNet::features`].
+//! The second ("near zero", 1,024 inputs) adds one input per class and
+//! player after them: `exp(-weight / NEAR_ZERO_TAU)`, 1 for a hand the range
+//! does not hold and close to 0 from a tenth of the range's most played hand
+//! up. A preflop solve reads the net hardest exactly there, at hands it does
+//! not play yet, and a weight on a linear scale cannot tell such a hand from
+//! one that is played a little. A net's first layer says which layout it
+//! was trained with, and the loader builds the extra inputs itself, so every
+//! caller hands over the same 686.
 use std::path::Path;
+
+use super::{equity::NUM_CLASSES, leaf_total::TotalRule};
 
 const MAGIC: &[u8; 8] = b"GTOLEAF1";
 /// Pot types in the one-hot order the net was trained with.
 pub const POT_TYPES: [&str; 4] = ["limped", "srp", "3bet", "4bet"];
 const META: usize = 10;
+/// Inputs of the first layout, which is also what [`LeafNet::features`] returns.
+const INPUTS: usize = 4 * NUM_CLASSES + META;
+/// Inputs of the "near zero" layout: the first layout, then one more per class and player.
+const INPUTS_NEAR_ZERO: usize = INPUTS + 2 * NUM_CLASSES;
+/// Scale of the "near zero" inputs, `exp(-weight / NEAR_ZERO_TAU)`, on range
+/// weights whose largest is 1. The same constant as `leafnet_io.NEAR_ZERO_TAU`.
+pub const NEAR_ZERO_TAU: f32 = 0.02;
 
 struct Layer {
     rows: usize,
@@ -75,21 +92,33 @@ impl LeafNet {
         if bytes.len() < body {
             return Err("leaf net header is truncated".into());
         }
-        let header: serde_json::Value =
-            serde_json::from_slice(&bytes[12..body]).map_err(|e| format!("leaf net header: {e}"))?;
+        let header: serde_json::Value = serde_json::from_slice(&bytes[12..body])
+            .map_err(|e| format!("leaf net header: {e}"))?;
         let sizes_of = |v: &serde_json::Value| -> Result<Vec<usize>, String> {
-            let sizes: Vec<usize> = v.as_array().ok_or("leaf net header has no sizes")?
-                .iter().map(|v| v.as_u64().map(|x| x as usize)).collect::<Option<_>>()
+            let sizes: Vec<usize> = v
+                .as_array()
+                .ok_or("leaf net header has no sizes")?
+                .iter()
+                .map(|v| v.as_u64().map(|x| x as usize))
+                .collect::<Option<_>>()
                 .ok_or("leaf net sizes must be integers")?;
-            if sizes.len() < 2 || sizes[0] != 4 * NUM_CLASSES + META || *sizes.last().unwrap() != 2 * NUM_CLASSES {
-                return Err(format!("leaf net sizes {sizes:?} do not match the feature layout"));
+            let known = sizes
+                .first()
+                .is_some_and(|&n| n == INPUTS || n == INPUTS_NEAR_ZERO);
+            if sizes.len() < 2 || !known || *sizes.last().unwrap() != 2 * NUM_CLASSES {
+                return Err(format!(
+                    "leaf net sizes {sizes:?} do not match the feature layout"
+                ));
             }
             Ok(sizes)
         };
         let all_sizes: Vec<Vec<usize>> = match header.get("ensemble") {
             None => vec![sizes_of(&header["sizes"])?],
             Some(list) => {
-                let list = list.as_array().filter(|l| !l.is_empty()).ok_or("leaf net ensemble must list its members' sizes")?;
+                let list = list
+                    .as_array()
+                    .filter(|l| !l.is_empty())
+                    .ok_or("leaf net ensemble must list its members' sizes")?;
                 list.iter().map(sizes_of).collect::<Result<_, _>>()?
             }
         };
@@ -97,10 +126,16 @@ impl LeafNet {
         if data.len() % 4 != 0 {
             return Err("leaf net data is not whole f32 values".into());
         }
-        let vals: Vec<f32> = data.chunks_exact(4).map(|c| f32::from_le_bytes(c.try_into().unwrap())).collect();
+        let vals: Vec<f32> = data
+            .chunks_exact(4)
+            .map(|c| f32::from_le_bytes(c.try_into().unwrap()))
+            .collect();
         let mut pos = 0usize;
         let mut take = |n: usize| -> Result<Vec<f32>, String> {
-            let out = vals.get(pos..pos + n).ok_or("leaf net data is truncated")?.to_vec();
+            let out = vals
+                .get(pos..pos + n)
+                .ok_or("leaf net data is truncated")?
+                .to_vec();
             pos += n;
             Ok(out)
         };
@@ -111,7 +146,12 @@ impl LeafNet {
             let mut layers = Vec::new();
             for win in sizes.windows(2) {
                 let (rows, cols) = (win[0], win[1]);
-                layers.push(Layer { rows, cols, w: take(rows * cols)?, b: take(cols)? });
+                layers.push(Layer {
+                    rows,
+                    cols,
+                    w: take(rows * cols)?,
+                    b: take(cols)?,
+                });
             }
             if sd.iter().any(|&s| !(s > 0.0)) {
                 return Err("leaf net has invalid numbers".into());
@@ -119,13 +159,21 @@ impl LeafNet {
             members.push(Member { mu, sd, layers });
         }
         if pos != vals.len() {
-            return Err(format!("leaf net has {} unexpected trailing values", vals.len() - pos));
+            return Err(format!(
+                "leaf net has {} unexpected trailing values",
+                vals.len() - pos
+            ));
         }
         if vals.iter().any(|v| !v.is_finite()) {
             return Err("leaf net has invalid numbers".into());
         }
-        let total_rule = TotalRule::from_header(&header).map_err(|e| format!("leaf net header: {e}"))?;
-        Ok(LeafNet { header, total_rule, members })
+        let total_rule =
+            TotalRule::from_header(&header).map_err(|e| format!("leaf net header: {e}"))?;
+        Ok(LeafNet {
+            header,
+            total_rule,
+            members,
+        })
     }
 
     /// How many nets the file holds (1 unless it is an ensemble).
@@ -155,8 +203,8 @@ impl LeafNet {
     }
 
     /// The net a game names (`PreflopConfig::leaf_net`): None or "v1" is
-    /// [`Self::load_default`]; "v3" is the net a new Preflop Lab game uses
-    /// and "v2" the one before it;
+    /// [`Self::load_default`]; "v4" is the net a new Preflop Lab game uses,
+    /// "v3" and "v2" the ones before it;
     /// "SNAPSHOT/RUN" is a net the leaf-net harness kept (see
     /// leafnet_catalog.rs).
     pub fn load_named(name: Option<&str>) -> Result<Self, String> {
@@ -178,7 +226,10 @@ impl LeafNet {
         bytes.extend((blob.len() as u32).to_le_bytes());
         bytes.extend(&blob);
         for m in &self.members {
-            let vals = m.mu.iter().chain(&m.sd).chain(m.layers.iter().flat_map(|l| l.w.iter().chain(&l.b)));
+            let vals =
+                m.mu.iter()
+                    .chain(&m.sd)
+                    .chain(m.layers.iter().flat_map(|l| l.w.iter().chain(&l.b)));
             for v in vals {
                 bytes.extend(v.to_le_bytes());
             }
@@ -190,15 +241,26 @@ impl LeafNet {
     #[cfg(test)]
     pub(crate) fn ensemble(nets: Vec<LeafNet>) -> LeafNet {
         let members: Vec<Member> = nets.into_iter().flat_map(|n| n.members).collect();
-        let sizes: Vec<Vec<usize>> = members.iter()
-            .map(|m| std::iter::once(m.layers[0].rows).chain(m.layers.iter().map(|l| l.cols)).collect())
+        let sizes: Vec<Vec<usize>> = members
+            .iter()
+            .map(|m| {
+                std::iter::once(m.layers[0].rows)
+                    .chain(m.layers.iter().map(|l| l.cols))
+                    .collect()
+            })
             .collect();
-        LeafNet { header: serde_json::json!({"sizes": sizes[0], "ensemble": sizes}), total_rule: None, members }
+        LeafNet {
+            header: serde_json::json!({"sizes": sizes[0], "ensemble": sizes}),
+            total_rule: None,
+            members,
+        }
     }
 
-    /// The input vector, exactly as tools/datagen/gonogo.py builds it.
+    /// The input vector, exactly as tools/datagen/gonogo.py builds it. A
+    /// net of the "near zero" layout takes the same vector and adds its
+    /// extra inputs itself.
     pub fn features(spot: &LeafSpot) -> Vec<f32> {
-        let mut x = Vec::with_capacity(4 * NUM_CLASSES + META);
+        let mut x = Vec::with_capacity(INPUTS);
         for r in spot.range {
             let max = r.iter().cloned().fold(0f32, f32::max);
             let scale = if max > 0.0 { 1.0 / max } else { 0.0 };
@@ -209,8 +271,12 @@ impl LeafNet {
         }
         let (pot, stack) = (spot.pot_bb, spot.stack_bb);
         let meta = [
-            pot.ln(), stack.ln(), (stack / pot).ln(), 10.0 * spot.rake_frac,
-            spot.rake_cap_bb / pot, if spot.rake_frac > 0.0 { 1.0 } else { 0.0 },
+            pot.ln(),
+            stack.ln(),
+            (stack / pot).ln(),
+            10.0 * spot.rake_frac,
+            spot.rake_cap_bb / pot,
+            if spot.rake_frac > 0.0 { 1.0 } else { 0.0 },
         ];
         x.extend(meta.iter().map(|&v| v as f32));
         for t in 0..POT_TYPES.len() {
@@ -264,8 +330,28 @@ fn mean_of(mut outs: impl Iterator<Item = Vec<f32>>) -> Vec<f32> {
 }
 
 impl Member {
+    /// One input vector of [`LeafNet::features`], normalized, with the
+    /// "near zero" inputs after it when this net was trained with them.
+    fn normalized<'a>(&'a self, x: &'a [f32]) -> impl Iterator<Item = f32> + 'a {
+        debug_assert_eq!(x.len(), INPUTS);
+        let extra = if self.mu.len() == INPUTS_NEAR_ZERO {
+            2 * NUM_CLASSES
+        } else {
+            0
+        };
+        let near_zero = x[..extra]
+            .iter()
+            .map(|w| (-w.clamp(0.0, 1.0) / NEAR_ZERO_TAU).exp());
+        x.iter()
+            .cloned()
+            .chain(near_zero)
+            .zip(&self.mu)
+            .zip(&self.sd)
+            .map(|((v, m), s)| (v - m) / s)
+    }
+
     fn residual(&self, x: &[f32]) -> Vec<f32> {
-        let mut h: Vec<f32> = x.iter().zip(&self.mu).zip(&self.sd).map(|((v, m), s)| (v - m) / s).collect();
+        let mut h: Vec<f32> = self.normalized(x).collect();
         for (k, layer) in self.layers.iter().enumerate() {
             let mut out = layer.b.clone();
             for i in 0..layer.rows {
@@ -289,10 +375,10 @@ impl Member {
     }
 
     fn residual_batch(&self, xs: &[f32]) -> Vec<f32> {
-        let inputs = self.mu.len();
-        let n = xs.len() / inputs;
-        let mut h: Vec<f32> = xs.chunks_exact(inputs)
-            .flat_map(|x| x.iter().zip(&self.mu).zip(&self.sd).map(|((v, m), s)| (v - m) / s))
+        let n = xs.len() / INPUTS;
+        let mut h: Vec<f32> = xs
+            .chunks_exact(INPUTS)
+            .flat_map(|x| self.normalized(x))
             .collect();
         for (k, layer) in self.layers.iter().enumerate() {
             let mut out: Vec<f32> = (0..n).flat_map(|_| layer.b.iter().cloned()).collect();
@@ -303,7 +389,10 @@ impl Member {
                     if xi == 0.0 {
                         continue;
                     }
-                    for (o, w) in out[s * layer.cols..(s + 1) * layer.cols].iter_mut().zip(row) {
+                    for (o, w) in out[s * layer.cols..(s + 1) * layer.cols]
+                        .iter_mut()
+                        .zip(row)
+                    {
                         *o += xi * w;
                     }
                 }
@@ -323,7 +412,7 @@ impl Member {
 /// then ip 169). For tests of the solver's use of the net.
 #[cfg(test)]
 pub(crate) fn constant_net(bias: &[f32]) -> LeafNet {
-    let inputs = 4 * NUM_CLASSES + META;
+    let inputs = INPUTS;
     assert_eq!(bias.len(), 2 * NUM_CLASSES);
     LeafNet {
         header: serde_json::json!({"sizes": [inputs, 1, 2 * NUM_CLASSES]}),
@@ -332,8 +421,18 @@ pub(crate) fn constant_net(bias: &[f32]) -> LeafNet {
             mu: vec![0.0; inputs],
             sd: vec![1.0; inputs],
             layers: vec![
-                Layer { rows: inputs, cols: 1, w: vec![0.0; inputs], b: vec![0.0] },
-                Layer { rows: 1, cols: 2 * NUM_CLASSES, w: vec![0.0; 2 * NUM_CLASSES], b: bias.to_vec() },
+                Layer {
+                    rows: inputs,
+                    cols: 1,
+                    w: vec![0.0; inputs],
+                    b: vec![0.0],
+                },
+                Layer {
+                    rows: 1,
+                    cols: 2 * NUM_CLASSES,
+                    w: vec![0.0; 2 * NUM_CLASSES],
+                    b: bias.to_vec(),
+                },
             ],
         }],
     }
@@ -344,8 +443,12 @@ mod tests {
     use super::*;
 
     fn tiny_net(seed: u32) -> Vec<u8> {
-        // 686 -> 3 -> 338 with deterministic weights
-        let sizes = [4 * NUM_CLASSES + META, 3, 2 * NUM_CLASSES];
+        tiny_net_of(seed, INPUTS)
+    }
+
+    fn tiny_net_of(seed: u32, inputs: usize) -> Vec<u8> {
+        // inputs -> 3 -> 338 with deterministic weights
+        let sizes = [inputs, 3, 2 * NUM_CLASSES];
         let header = serde_json::json!({"format": "gtopen-leaf-net", "version": 1, "sizes": sizes});
         let blob = serde_json::to_vec(&header).unwrap();
         let mut bytes = MAGIC.to_vec();
@@ -374,10 +477,17 @@ mod tests {
         let net = LeafNet::from_bytes(&tiny_net(7)).unwrap();
         let r = vec![0.5f32; NUM_CLASSES];
         let b = vec![0.4f32; NUM_CLASSES];
-        let spot = LeafSpot { range: [&r, &r], balanced: [&b, &b], pot_bb: 6.0, stack_bb: 97.0,
-                              rake_frac: 0.05, rake_cap_bb: 3.0, pot_type: 1 };
+        let spot = LeafSpot {
+            range: [&r, &r],
+            balanced: [&b, &b],
+            pot_bb: 6.0,
+            stack_bb: 97.0,
+            rake_frac: 0.05,
+            rake_cap_bb: 3.0,
+            pot_type: 1,
+        };
         let x = LeafNet::features(&spot);
-        assert_eq!(x.len(), 4 * NUM_CLASSES + META);
+        assert_eq!(x.len(), INPUTS);
         assert_eq!(x[0], 1.0, "ranges are scaled so the largest weight is 1");
         assert_eq!(&x[x.len() - 4..], &[0.0, 1.0, 0.0, 0.0]);
         let v = net.values(&spot);
@@ -387,12 +497,20 @@ mod tests {
         assert!((v[1][5] - (0.4 + res[NUM_CLASSES + 5])).abs() < 1e-6);
         // a batch gives exactly the per-input numbers
         let b2 = vec![0.1f32; NUM_CLASSES];
-        let other = LeafSpot { balanced: [&b2, &b], pot_bb: 20.0, pot_type: 2, ..spot };
+        let other = LeafSpot {
+            balanced: [&b2, &b],
+            pot_bb: 20.0,
+            pot_type: 2,
+            ..spot
+        };
         let mut xs = x.clone();
         xs.extend(LeafNet::features(&other));
         let batch = net.residual_batch(&xs);
         assert_eq!(&batch[..2 * NUM_CLASSES], &res[..]);
-        assert_eq!(&batch[2 * NUM_CLASSES..], &net.residual(&LeafNet::features(&other))[..]);
+        assert_eq!(
+            &batch[2 * NUM_CLASSES..],
+            &net.residual(&LeafNet::features(&other))[..]
+        );
     }
 
     #[test]
@@ -406,15 +524,26 @@ mod tests {
         assert_eq!(ens.members(), 3);
         let r = vec![0.5f32; NUM_CLASSES];
         let bal = vec![0.4f32; NUM_CLASSES];
-        let spot = LeafSpot { range: [&r, &r], balanced: [&bal, &bal], pot_bb: 6.0, stack_bb: 97.0,
-                              rake_frac: 0.05, rake_cap_bb: 3.0, pot_type: 1 };
+        let spot = LeafSpot {
+            range: [&r, &r],
+            balanced: [&bal, &bal],
+            pot_bb: 6.0,
+            stack_bb: 97.0,
+            rake_frac: 0.05,
+            rake_cap_bb: 3.0,
+            pot_type: 1,
+        };
         let x = LeafNet::features(&spot);
         let singles: Vec<Vec<f32>> = nets().iter().map(|n| n.residual(&x)).collect();
         assert!(singles[0] != singles[1], "the members differ");
         let got = ens.residual(&x);
         for k in 0..2 * NUM_CLASSES {
             let want = (singles[0][k] + singles[1][k] + singles[2][k]) / 3.0;
-            assert!((got[k] - want).abs() < 1e-6, "output {k}: {} vs {want}", got[k]);
+            assert!(
+                (got[k] - want).abs() < 1e-6,
+                "output {k}: {} vs {want}",
+                got[k]
+            );
         }
         let mut xs = x.clone();
         xs.extend(x.iter().map(|v| v * 0.5));
@@ -427,8 +556,11 @@ mod tests {
         // one net read as an ensemble of two (trailing data missing) is refused too
         let single = LeafNet::from_bytes(&a).unwrap();
         let sizes = single.header["sizes"].clone();
-        let two = LeafNet { header: serde_json::json!({"sizes": sizes, "ensemble": [sizes, sizes]}), total_rule: None,
-                            members: single.members };
+        let two = LeafNet {
+            header: serde_json::json!({"sizes": sizes, "ensemble": [sizes, sizes]}),
+            total_rule: None,
+            members: single.members,
+        };
         assert!(LeafNet::from_bytes(&two.to_bytes()).is_err());
     }
 
@@ -445,6 +577,85 @@ mod tests {
         net.header["total_rule"]["form"] = serde_json::json!("cubic");
         let err = LeafNet::from_bytes(&net.to_bytes()).err().unwrap();
         assert!(err.contains("total_rule"), "{err}");
+    }
+
+    #[test]
+    fn a_near_zero_net_builds_its_extra_inputs_itself() {
+        // output k of this net is the "near zero" input of class k, and nothing else
+        let mut first = vec![0f32; INPUTS_NEAR_ZERO * 2 * NUM_CLASSES];
+        for k in 0..2 * NUM_CLASSES {
+            first[(INPUTS + k) * 2 * NUM_CLASSES + k] = 1.0;
+        }
+        let net = LeafNet {
+            header: serde_json::json!({"sizes": [INPUTS_NEAR_ZERO, 2 * NUM_CLASSES]}),
+            total_rule: None,
+            members: vec![Member {
+                mu: vec![0.0; INPUTS_NEAR_ZERO],
+                sd: vec![1.0; INPUTS_NEAR_ZERO],
+                layers: vec![Layer {
+                    rows: INPUTS_NEAR_ZERO,
+                    cols: 2 * NUM_CLASSES,
+                    w: first,
+                    b: vec![0.0; 2 * NUM_CLASSES],
+                }],
+            }],
+        };
+        let net = LeafNet::from_bytes(&net.to_bytes()).unwrap();
+        // out of position: class 0 not held, class 1 at a thousandth, class 2 at a fiftieth, class 3 the most played
+        let mut oop = vec![0.5f32; NUM_CLASSES];
+        (oop[0], oop[1], oop[2], oop[3]) = (0.0, 0.002, 0.04, 2.0);
+        let ip = vec![1.0f32; NUM_CLASSES];
+        let bal = vec![0.4f32; NUM_CLASSES];
+        let spot = LeafSpot {
+            range: [&oop, &ip],
+            balanced: [&bal, &bal],
+            pot_bb: 6.0,
+            stack_bb: 97.0,
+            rake_frac: 0.05,
+            rake_cap_bb: 3.0,
+            pot_type: 1,
+        };
+        let x = LeafNet::features(&spot);
+        assert_eq!(
+            x.len(),
+            INPUTS,
+            "callers hand over the first layout whatever the net"
+        );
+        let r = net.residual(&x);
+        let want = |w: f32| (-w / NEAR_ZERO_TAU).exp();
+        assert_eq!(r[0], 1.0, "a hand the range does not hold");
+        assert!((r[1] - want(0.001)).abs() < 1e-6 && r[1] > 0.95, "{}", r[1]);
+        assert!((r[2] - want(0.02)).abs() < 1e-6, "{}", r[2]);
+        assert!(r[3] < 1e-20, "the most played hand: {}", r[3]);
+        assert!((r[4] - want(0.25)).abs() < 1e-9);
+        assert!(
+            r[NUM_CLASSES..].iter().all(|&v| v < 1e-20),
+            "in position every hand is at full weight"
+        );
+        // a batch gives exactly the per-input numbers
+        let other = LeafSpot {
+            range: [&ip, &oop],
+            ..spot
+        };
+        let mut xs = x.clone();
+        xs.extend(LeafNet::features(&other));
+        let batch = net.residual_batch(&xs);
+        assert_eq!(&batch[..2 * NUM_CLASSES], &r[..]);
+        assert_eq!(
+            &batch[2 * NUM_CLASSES..],
+            &net.residual(&LeafNet::features(&other))[..]
+        );
+        // both layouts in one ensemble: each member builds what it was trained with
+        let plain = LeafNet::from_bytes(&tiny_net(7)).unwrap();
+        let wide = LeafNet::from_bytes(&tiny_net_of(7, INPUTS_NEAR_ZERO)).unwrap();
+        let (a, b) = (plain.residual(&x), wide.residual(&x));
+        let both = LeafNet::from_bytes(&LeafNet::ensemble(vec![plain, wide]).to_bytes()).unwrap();
+        let got = both.residual(&x);
+        for k in 0..2 * NUM_CLASSES {
+            assert!((got[k] - (a[k] + b[k]) / 2.0).abs() < 1e-6);
+        }
+        // any other first layer is refused
+        assert!(LeafNet::from_bytes(&tiny_net_of(7, INPUTS + 1)).is_err());
     }
 
     #[test]

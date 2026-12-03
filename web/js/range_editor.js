@@ -2,6 +2,10 @@
 
 import { cellInfo, cellCombos, comboIndex, weightsToText } from './cards.js';
 import { api } from './api.js';
+import { paintCellText } from './cell_text.js';
+
+// the editor's orange (the middle of the gradient in app.css), for the text colour
+const FILL = { fillColor: '#ec8c29' };
 
 export class RangeEditor {
   constructor(matrixEl, opts) {
@@ -15,8 +19,8 @@ export class RangeEditor {
     // displayText(player, gridText): what the text box shows for a player.
     this.onChange = opts.onChange || (() => {});
     this.displayText = opts.displayText || ((p, t) => t);
-    // two ranges: weights arrays of 1326
-    this.ranges = [new Float32Array(1326), new Float32Array(1326)];
+    // one weights array of 1326 per range tab (two unless `slots` says more)
+    this.ranges = Array.from({ length: opts.slots || 2 }, () => new Float32Array(1326));
     this.player = 0;
     this.painting = false;
     this.paintValue = 1.0;
@@ -110,6 +114,7 @@ export class RangeEditor {
     fill.style.opacity = max > 0 ? 0.35 + 0.5 * (sum / combos.length / Math.max(max, 1e-9)) : 0;
     sub.textContent = max > 0 && max < 0.9995 ? Math.round(max * 100) + '' : '';
     cell.classList.toggle('empty', max <= 0);
+    paintCellText(cell, FILL);
   }
 
   render() {
@@ -153,6 +158,14 @@ export class RangeEditor {
   setWeightsFromText(text) {
     this.textEl.value = text;
     return this.applyText();
+  }
+
+  /** Set one tab's range from text without showing that tab (a parse
+   *  failure rejects; empty text empties the range). */
+  async setRangeText(slot, text) {
+    if (!String(text || '').trim()) this.ranges[slot] = new Float32Array(1326);
+    else this.ranges[slot] = Float32Array.from((await api.parseRange(text)).weights);
+    if (this.player === slot) { this.render(); this.syncText(); }
   }
 
   clear() {

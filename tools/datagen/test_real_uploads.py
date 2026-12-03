@@ -110,6 +110,9 @@ class FakeHub:
         if self.after_merge:
             self.after_merge(num)
 
+    def file_exists(self, repo_id, filename, repo_type):
+        return filename in self.main
+
     def upload_file(self, path_or_fileobj, path_in_repo, repo_id, repo_type, commit_message):
         self.main[path_in_repo] = path_or_fileobj
         self.commits.append(commit_message)
@@ -151,6 +154,7 @@ class Base(unittest.TestCase):
         self.tmp = tempfile.mkdtemp()
         self.hub = FakeHub()
         self.hub.tmp = self.tmp
+        self.real_verify_file = validate.verify_file
         patches = [mock.patch.dict(sys.modules, {
                        "huggingface_hub": self.hub.module(),
                        "huggingface_hub.errors": types.SimpleNamespace(RemoteEntryNotFoundError=Missing)}),
@@ -264,19 +268,75 @@ class ValidateTests(Base):
     def test_older_generator_jobs_are_merged_with_a_friendly_request_to_update(self):
         with mock.patch.object(validate, "load_config", lambda: {
                 "hf_repo": REPO, "go_no_go_examples": 10, "goal_examples": 100, "real_contributors": ["Maint"],
-                "current_generator": 4}):
-            self.open_pr({"data/Anyone/job-1001.jsonl.gz": self.pool_job(1001, 3),
-                          "data/Anyone/job-1002.jsonl.gz": self.pool_job(1002, 4)})
-            self.open_pr({"data/Anyone/job-1003.jsonl.gz": self.pool_job(1003, 4)})
+                "current_generator": 5}):
+            self.open_pr({"data/Anyone/job-1001.jsonl.gz": self.pool_job(1001, 4),
+                          "data/Anyone/job-1002.jsonl.gz": self.pool_job(1002, 5)})
+            self.open_pr({"data/Anyone/job-1003.jsonl.gz": self.pool_job(1003, 5)})
             text = self.validate()
         self.assertEqual([self.hub.prs[n]["status"] for n in (1, 2)], ["merged", "merged"])
         self.assertIn("asked to update", text)
         first, second = self.hub.prs[1]["comments"][-1][1], self.hub.prs[2]["comments"][-1][1]
         self.assertIn("Thank you!", first)
-        self.assertIn("generator v3. They are merged and count in full", first)
-        self.assertIn("Generator v4 is out now", first)
+        self.assertIn("generator v4. They are merged and count in full", first)
+        self.assertIn("Generator v5 is out now", first)
+        self.assertIn("the newest mix of games needs it", first)
         self.assertEqual(second, "Validated 1 jobs (2 examples). Thank you!")
         self.assertEqual(self.progress()["total_examples"], 6)
+
+    def test_a_job_number_may_carry_its_game_mix_above_the_contributors_block(self):
+        # generator v5 on: mix << 44 plus a number of the contributor's own block (the block starts at 1000 here)
+        mine, other = (3 << 44) + 1001, (3 << 44) + 1000 + (1 << 24)
+        self.open_pr({f"data/Anyone/job-{mine}.jsonl.gz": self.pool_job(mine, 5)})
+        self.open_pr({f"data/Anyone/job-{other}.jsonl.gz": self.pool_job(other, 5)})
+        self.validate()
+        self.assertEqual(self.hub.prs[1]["status"], "merged")
+        self.assertEqual(self.hub.prs[2]["status"], "closed")
+        self.assertIn("is outside Anyone's block", self.hub.prs[2]["comments"][0][1])
+
+    def test_a_game_mix_that_cannot_be_read_now_leaves_the_upload_waiting(self):
+        # solve-cli answers exit code 3 when it cannot read the job's game mix (no network, a mix that needs
+        # a newer build): that is this machine's problem, so the upload is neither merged nor turned away
+        answer = types.SimpleNamespace(returncode=3, stdout="", stderr="cannot check job.jsonl now: game mix 9 "
+                                       "is not known here and the published list could not be read (timed out)")
+        with mock.patch.object(validate, "verify_file", self.real_verify_file), \
+                mock.patch.object(validate.subprocess, "run", lambda *a, **k: answer):
+            self.open_pr({"data/Anyone/job-1001.jsonl.gz": self.pool_job(1001, 5)})
+            with self.assertRaises(validate.ToolError) as caught:
+                self.validate()
+        self.assertIn("game mix 9 is not known here", str(caught.exception))
+        self.assertNotIn("CUDA", str(caught.exception))
+        self.assertEqual(self.hub.prs[1]["status"], "open")
+        self.assertEqual(self.hub.prs[1]["comments"], [])
+
+    def test_a_situation_list_is_published_once_under_its_own_name(self):
+        import hashlib
+        rows = [{"type": "header", "format": "gtopen-situations", "format_version": 1, "list": "callfix-1", "situations": 1},
+                {"type": "situation", "id": "g1:0"}]
+        data = "".join(json.dumps(r) + "\n" for r in rows).encode()
+        path = os.path.join(self.tmp, "callfix-1.jsonl")
+        with open(path, "wb") as f:
+            f.write(data)
+        args = types.SimpleNamespace(repo=REPO, dry_run=True, publish_situations=path)
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            validate.publish_situations(args)
+        self.assertEqual(self.hub.main, {})                                # a dry run writes nothing
+        self.assertIn(hashlib.sha256(data).hexdigest(), out.getvalue())    # and still prints the part for a mix
+        args.dry_run = False
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            validate.publish_situations(args)
+        self.assertEqual(self.hub.main, {"situations/callfix-1.jsonl": data})
+        part = json.loads(out.getvalue().strip().splitlines()[-1])
+        self.assertEqual(part, {"kind": "situations", "share": 0.5, "list": "callfix-1",
+                                "sha256": hashlib.sha256(data).hexdigest()})
+        # a published list is never replaced: generators on a mix that names it need those exact bytes
+        with self.assertRaises(SystemExit) as stop:
+            validate.publish_situations(args)
+        self.assertIn("never changed", str(stop.exception))
+        with open(path, "w") as f:
+            f.write("{}\n")
+        with self.assertRaises(SystemExit) as stop:
+            validate.publish_situations(args)
+        self.assertIn("not a situation list", str(stop.exception))
 
     def test_the_current_generator_in_config_matches_the_solver(self):
         import re
@@ -352,6 +412,101 @@ class CountingTests(Base):
 
     def counted(self):
         return sorted((e["pr"], e["contributor"], e["jobs"], e["examples"]) for e in self.progress()["events"])
+
+    def spots_pr(self, job, spots=2, random=1, login="Anyone"):
+        """A job of game mix 2: `spots` examples drawn from a situation list and `random` with random ranges."""
+        job += 2 << validate.MIX_SHIFT
+        d = os.path.join(self.tmp, f"job-{job}")
+        os.makedirs(d)
+        rows = [{"type": "header", "job": job, "contributor": login, "examples": spots + random}]
+        rows += [{"type": "example", "situation": f"outside-hands-1/g01:{k}"} for k in range(spots)]
+        rows += [{"type": "example"}] * random
+        with open(os.path.join(d, "job.jsonl"), "w") as f:
+            f.write("".join(json.dumps(r) + "\n" for r in rows))
+        return self.open_pr({f"data/{login}/job-{job}.jsonl.gz": self.gz(os.path.join(d, "job.jsonl"))},
+                            title=f"{login}: 1 jobs, {spots + random} examples")
+
+    def test_examples_drawn_from_a_situation_list_are_counted_by_list(self):
+        self.pooled_pr(1001)
+        self.spots_pr(1002, spots=2, random=1)
+        self.spots_pr(1003, spots=4, random=3)
+        self.validate()
+        p = self.progress()
+        self.assertEqual([e["spots"] for e in sorted(p["events"], key=lambda e: e["pr"])],
+                         [{}, {"outside-hands-1": 2}, {"outside-hands-1": 4}])
+        self.assertEqual(p["spots"], {"outside-hands-1": 6})
+        self.assertEqual(p["total_examples"], 12)
+
+    def test_a_recounted_merge_counts_its_situation_examples_from_the_file(self):
+        self.spots_pr(1001, spots=3, random=2)
+        self.lose_the_count()
+        self.validate()
+        (e,) = self.progress()["events"]
+        self.assertEqual((e["examples"], e["spots"]), (5, {"outside-hands-1": 3}))
+
+    def test_merges_an_older_validator_recorded_get_their_situation_examples(self):
+        self.pooled_pr(1001)
+        self.spots_pr(1002, spots=3, random=2)
+        self.validate()
+        p = self.progress()
+        for e in p["events"]:
+            del e["spots"]                                   # as a validator from before the count wrote them
+        early, late = sorted(p["events"], key=lambda e: e["pr"])
+        early["time"], late["time"] = "2026-11-20T10:00:00+00:00", "2026-11-21T03:00:00+00:00"
+        self.hub.main["progress.json"] = json.dumps(p).encode()
+        text = self.validate()
+        self.assertIn("situation examples to 1", text)
+        early, late = sorted(self.progress()["events"], key=lambda e: e["pr"])
+        self.assertNotIn("spots", early)                     # from before any mix drew from a list: nothing to count
+        self.assertEqual(late["spots"], {"outside-hands-1": 3})
+        self.assertEqual(self.progress()["spots"], {"outside-hands-1": 3})
+        self.assertNotIn("situation examples to", self.validate())   # and it is done once
+
+    def kinds_pr(self, job, examples, login="Anyone"):
+        """A job of game mix 2 with the given example records."""
+        job += 2 << validate.MIX_SHIFT
+        d = os.path.join(self.tmp, f"job-{job}")
+        os.makedirs(d)
+        rows = [{"type": "header", "job": job, "contributor": login, "examples": len(examples)}]
+        rows += [dict({"type": "example"}, **e) for e in examples]
+        with open(os.path.join(d, "job.jsonl"), "w") as f:
+            f.write("".join(json.dumps(r) + "\n" for r in rows))
+        return self.open_pr({f"data/{login}/job-{job}.jsonl.gz": self.gz(os.path.join(d, "job.jsonl"))},
+                            title=f"{login}: 1 jobs, {len(examples)} examples")
+
+    def test_spots_are_counted_by_pot_type_and_examples_by_size(self):
+        spot = lambda k, pot_type, gb: {"situation": f"outside-hands-1/g01:{k}", "pot_type": pot_type,
+                                        "tree_bytes": int(gb * 1e9)}
+        self.kinds_pr(1001, [spot(0, "4bet", 2.5), spot(1, "4bet", 6.0), spot(2, "3bet", 6.1),
+                             {"pot_type": "srp", "tree_bytes": 20_000_000_000}, {"pot_type": "srp"}])
+        self.kinds_pr(1002, [spot(3, "srp", 18.5), spot(4, "4bet", 1.0)])
+        self.validate()
+        p = self.progress()
+        first, second = sorted(p["events"], key=lambda e: e["pr"])
+        self.assertEqual(first["spots"], {"outside-hands-1": 3})
+        self.assertEqual(first["spot_types"], {"outside-hands-1": {"4bet": 2, "3bet": 1}})
+        self.assertEqual(first["sizes"], {"0-6": 2, "6-12": 1, "19+": 1})   # the example without a size is not counted
+        self.assertEqual(p["spots"], {"outside-hands-1": 5})
+        self.assertEqual(p["spot_types"], {"outside-hands-1": {"3bet": 1, "4bet": 3, "srp": 1}})
+        self.assertEqual(p["sizes"], {"0-6": 3, "6-12": 1, "19+": 1, "12-19": 1})
+
+    def test_merges_counted_without_pot_types_get_them_once(self):
+        self.kinds_pr(1001, [{"situation": "outside-hands-1/a", "pot_type": "srp"},
+                             {"situation": "outside-hands-1/b", "pot_type": "4bet"}, {"pot_type": "srp"}])
+        self.pooled_pr(1002)
+        self.validate()
+        p = self.progress()
+        for e in p["events"]:
+            del e["spot_types"]                              # as the validator wrote them before it counted pot types
+            e["time"] = "2026-11-22T03:00:00+00:00"
+        self.hub.main["progress.json"] = json.dumps(p).encode()
+        text = self.validate()
+        self.assertIn("situation examples to 1", text)       # the merge without spots has nothing to split
+        spots, plain = sorted(self.progress()["events"], key=lambda e: e["pr"])
+        self.assertEqual(spots["spot_types"], {"outside-hands-1": {"srp": 1, "4bet": 1}})
+        self.assertNotIn("spot_types", plain)
+        self.assertEqual(self.progress()["spot_types"], {"outside-hands-1": {"4bet": 1, "srp": 1}})
+        self.assertNotIn("situation examples to", self.validate())
 
     def test_each_merge_is_written_before_the_next_pull_request(self):
         self.pooled_pr(1001)

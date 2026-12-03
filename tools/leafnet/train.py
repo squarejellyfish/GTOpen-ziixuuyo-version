@@ -76,6 +76,14 @@ their own distill_mix (None = the same; 0 = only the unbiased value minus
 luck target). Both leave the teachers, the synthetic leaves and every pool
 row's loss as they are, and do nothing on a snapshot without such rows.
 
+Pool balance (CONFIG["balance"], off by default). Contributors' cards only
+solve flop trees that fit them, so the pool leans towards the small trees
+that every card can hold. `balance.py SNAPSHOT` writes balance.npy, a weight
+per row that makes each game mix count as it was meant to (see its docstring).
+With "balance" the net's loss multiplies each training row's weight by it, in
+both terms, on top of "real_weight". The teachers, the synthetic leaves and
+the validation loss are unchanged. A snapshot without balance.npy is refused.
+
 Hands outside the range (CONFIG["play_floor"], CONFIG["play_floor_rows"]).
 A class's weight in every loss is its share of the range's combos (w.npy),
 so a hand at a thousandth of the range's most-played hand counts for a
@@ -98,6 +106,27 @@ needs rows whose solves carry token weights. "play_floor_rows": "real"
 applies it to the real-range rows only, "all" to every training row.
 Teachers trained with a floor are cached under their own names. Validation,
 the harness's scores and the synthetic leaves keep the snapshot's weights.
+"play_floor_teachers": False keeps the floor out of the teachers: they are
+the recipe's usual ones (and their cache), and the floor acts in the net's
+own loss only. A teacher sees a range's weights on a linear scale like any
+net without the "near zero" inputs, so a floor lifts its played hands too,
+and the net inherits that through the flop average and the synthetic
+leaves' labels. The net's main target, value minus luck, stays unbiased
+whatever the teachers get wrong.
+
+The "near zero" inputs (CONFIG["near_zero"], near_zero.py). The floor above
+failed by itself: every floor that lifted the hands outside the range also
+lifted the hands inside it, because the net sees a range's weights on a
+linear scale and cannot tell "not held" from "held a little". With
+"near_zero" the net gets one more input per class and player,
+exp(-weight / 0.02): 1 for a hand the range does not hold, close to 0 from a
+tenth of the most played hand up. The net is then the wider layout of
+leafnet_io (1,024 inputs), which the solver reads like any other. The
+teachers, the synthetic leaves and the snapshot are unchanged; the extra
+inputs are built from the range inputs on the fly. Under the 4x size limit
+the widest two-layer net of that layout is 2x1218 (2x1334 without). It only
+has something to learn from rows whose solves carry token weights, and only
+if the loss counts those hands ("play_floor").
 
 Seeds. With "t_ens" every seed shares the same teachers, and "syn_seed" also
 shares the synthetic leaves, so seed replicates differ only in the net's
@@ -168,9 +197,13 @@ CONFIG = {
     "real_distill_mix": None,  # distill_mix of real-range rows (None = distill_mix; 0 = value minus luck only)
     "play_floor": 0.0,      # count every solved hand in the losses as if its weight in the range were at least this (0 = off)
     "play_floor_rows": "real",  # rows the floor applies to: "real" (real-range rows) or "all"
+    "play_floor_teachers": True,  # False: the floor acts in the net's loss only, the teachers are trained without it
+    "near_zero": False,     # the wider input layout: one more input per class that marks a hand the range does not hold
+    "balance": False,       # weigh pool rows so each game mix counts as meant, whatever cards solved it (balance.py)
 }
 
 from flops import NC, Teacher, flop_tables, load_side  # noqa: E402
+from near_zero import NearZero  # noqa: E402
 
 
 def log(msg):
@@ -195,6 +228,14 @@ def real_rows(data):
         return None
     real = np.load(path)[train_rows(data, np.load(os.path.join(data.dir, "split.npy")))] == REAL_GENERATOR
     return real if real.any() else None
+
+
+def balance_rows(data):
+    """balance.npy's weights of the training rows (in data.x_train's order), float32."""
+    path = os.path.join(data.dir, "balance.npy")
+    if not os.path.exists(path):
+        raise SystemExit(f"CONFIG['balance'] is on but {path} does not exist: run tools/leafnet/balance.py on the snapshot")
+    return np.load(path)[train_rows(data, np.load(os.path.join(data.dir, "split.npy")))].astype(np.float32)
 
 
 def subset_tag(data):
@@ -386,6 +427,12 @@ def teacher_tag(cfg):
     if float(cfg.get("play_floor", 0.0) or 0.0) > 0:
         tag += f"-pf{float(cfg['play_floor']):g}" + ("" if cfg.get("play_floor_rows", "real") == "real" else "all")
     return tag
+
+
+def for_teachers(cfg):
+    """The settings the teachers are trained and cached with: cfg, without the play floor when
+    CONFIG["play_floor_teachers"] is off."""
+    return cfg if cfg.get("play_floor_teachers", True) else dict(cfg, play_floor=0.0)
 
 
 def syn_kinds(cfg):
@@ -708,6 +755,7 @@ def prepare(cfg, data):
     recipe whose teacher is trained inside the run (no "t_ens", or "t_cache" off)."""
     if not (cfg.get("teacher") and cfg.get("t_ens") and cfg.get("t_cache")):
         return
+    cfg = for_teachers(cfg)
     cache_dir = load_side(data)[2]
     n_syn = int(cfg.get("n_syn", 0))
     syn_seed = None if cfg.get("syn_seed") is None else int(cfg["syn_seed"])
@@ -742,8 +790,18 @@ def prepare(cfg, data):
 
 # --------------------------------------------------------------- student ----
 
-def build(cfg, n_in, n_out):
+def build(cfg, n_in, n_out, data=None):
+    """The net: Linear/ReLU layers over the harness's normalized inputs, behind a NearZero when
+    CONFIG["near_zero"] is set (`data` then gives the normalization and the training rows it is fitted on)."""
     layers, d = [], n_in
+    if cfg.get("near_zero"):
+        layers.append(NearZero(data.mu, data.sd).to(data.device).fit(data.x_train))
+        d = n_in + 2 * NC
+        # the wider first layer costs multiply-adds: say so now, not after the run when the harness rejects it
+        macs = harness.macs([d] + [cfg["hidden"]] * cfg["depth"] + [n_out])
+        if macs > harness.MAX_MACS:
+            raise ValueError(f"near_zero with {cfg['depth']}x{cfg['hidden']} is {macs:,} multiply-adds per leaf, over "
+                             f"the limit {harness.MAX_MACS:,}: the widest two-layer net of this layout is 2x1218")
     for _ in range(cfg["depth"]):
         lin = torch.nn.Linear(d, cfg["hidden"])
         torch.nn.init.normal_(lin.weight, std=(2.0 / d) ** 0.5)
@@ -761,7 +819,8 @@ def run(cfg, data, budget, generator):
     if cfg.get("teacher"):
         # the teachers' side data (and the synthetic leaves) of cfg["syn_seed"] when set, so seed replicates share
         # their targets and differ only in the net's initialisation and batch order
-        tcfg = cfg if cfg.get("syn_seed") is None else dict(cfg, seed=int(cfg["syn_seed"]))
+        tc = for_teachers(cfg)                   # the teachers' settings (cfg itself unless the floor is the net's only)
+        tcfg = tc if cfg.get("syn_seed") is None else dict(tc, seed=int(cfg["syn_seed"]))
         kinds = syn_kinds(cfg)                   # "mix+fresh": n_syn leaves of each kind
         tcfg = dict(tcfg, syn_kind=kinds[0])
         z = teacher_targets(tcfg, data, generator)
@@ -770,7 +829,7 @@ def run(cfg, data, budget, generator):
             xs, Ts, ws = z["xs"], z["Ts"], z["ws"]
         if cfg.get("t_ens"):
             # average the real leaves' targets over several teachers (seeds); each is trained or read from the cache
-            zs = [teacher_targets(dict(cfg, seed=s, n_syn=0, val_cv=False), data, generator) for s in cfg["t_ens"]]
+            zs = [teacher_targets(dict(tc, seed=s, n_syn=0, val_cv=False), data, generator) for s in cfg["t_ens"]]
             T = torch.stack([q["T"].float() for q in zs]).mean(0).half()
             own = torch.stack([q["own"].float() for q in zs]).mean(0).half()
             del zs
@@ -795,7 +854,7 @@ def run(cfg, data, budget, generator):
             m.train()
             return float((data.w_val * (pred - r_val_cv) ** 2).sum() / data.w_val.sum())
 
-    model = build(cfg, data.n_in, data.n_out).to(data.device)
+    model = build(cfg, data.n_in, data.n_out, data).to(data.device)
     weights = [p for n, p in model.named_parameters() if n.endswith("weight")]
     biases = [p for n, p in model.named_parameters() if n.endswith("bias")]
     opt = torch.optim.Adam([{"params": weights, "weight_decay": cfg["weight_decay"]},
@@ -817,6 +876,11 @@ def run(cfg, data, budget, generator):
             row_mix = torch.full((n, 1), float(mix), device=data.device)
             row_mix[is_real] = real_mix
         log(f"{int(real.sum()):,} real-range rows of {n:,}: weight {real_w:g}, distill mix {real_mix:g} (others {mix:g})")
+    if cfg.get("balance"):
+        bw = torch.from_numpy(balance_rows(data)).to(data.device).unsqueeze(1)
+        row_w = bw if row_w is None else row_w * bw
+        log(f"pool balance: training rows weighted {float(bw.min()):.2f} to {float(bw.max()):.2f}, "
+            f"effective rows {float(bw.sum()) ** 2 / float((bw ** 2).sum()):,.0f} of {n:,}")
     # play floor: every solved hand of the chosen rows counts as if at least at that weight, in both terms
     pf = play_floor(cfg, data)
     w_train = data.w_train if pf is None else pf[0]

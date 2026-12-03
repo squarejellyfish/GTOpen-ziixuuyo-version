@@ -64,16 +64,17 @@ $py = "..\leafnet-venv\Scripts\python.exe"
 
 Every run is appended to `WORK/results.tsv`. The current best's net is
 `WORK/runs/<snapshot>/best_leaf_net.bin`, in the format the Preflop Lab
-loads. The nets that ship are `cache/leaf_net_v3.bin` (v3, what a new game
-uses: this harness's `snap-v4-live/ens3-live-quick`), `cache/leaf_net_v2.bin`
-(v2, the one before: `snap-73k-real2/ens3-real2`) and `cache/leaf_net_v1.bin`
-(v1, the first).
+loads. The nets that ship are `cache/leaf_net_v4.bin` (v4, what a new game
+uses: this harness's `snap-v5/ens3-fix`), `cache/leaf_net_v3.bin` (v3, the
+one before: `snap-v4-live/ens3-live-quick`), `cache/leaf_net_v2.bin`
+(v2: `snap-73k-real2/ens3-real2`) and `cache/leaf_net_v1.bin` (v1, the
+first).
 
 ## Using a kept net in the Preflop Lab
 
 The Preflop Lab has no net picker and no "learned flop values" box: a game
 built there always uses the shipped default net. To solve with another net,
-name it in the game's `leaf_net` through the API: v2, v1, any run the keep
+name it in the game's `leaf_net` through the API: v3, v2, v1, any run the keep
 rule kept, or an ensemble. The server finds the work
 folder through `LEAFNET_WORK`, else `leafnet_work/` in the repo,
 `../leafnet-work` or `../GTOpen-research/leafnet-work`. Nets are named
@@ -162,6 +163,30 @@ pool, and checked by solving again with the retrained net:
   and the row's total stays what it was. It is off by default, and it
   reaches hands outside a range only in rows whose flop solves gave them a
   token weight (`python -m unittest tools/leafnet/test_train.py`, needs torch).
+- `train.py`'s `near_zero` gives the net a second input layout: after the
+  686 inputs, one more per class and player, `exp(-weight / 0.02)`, which is
+  1 for a hand the range does not hold and close to 0 from a tenth of the
+  most played hand up. A weight on a linear scale cannot tell "not held"
+  from "held a little", which is why a floor alone lifted the played hands
+  along with the hands outside the range. The snapshot, the teachers and
+  every caller stay at 686 inputs: `near_zero.py` builds the extra inputs
+  in training, `leafnet_io.forward` and the Rust loader build them when a
+  net file's first layer takes 1,024. Off by default; under the 4x size
+  limit the widest two-layer net of that layout is 2x1218. It is a test,
+  not a kept recipe: it has only been trained on one small game's leaves
+  (`python -m unittest tools/leafnet/test_near_zero.py`, needs torch).
+- **Rows that price hands outside the ranges.** A flop solve gives no value
+  to a hand with weight 0, so nothing teaches a net what such a hand is
+  worth. `solve-cli datagen leaves GAME.bin --tokens 0.0001` exports every
+  hand a range does not hold at that share of the range's largest weight:
+  too little to change what the played hands are worth, enough for the
+  solve to price it. `datagen situations` keeps those weights, so a
+  published situation list built from such an export makes the pool solve
+  them too. `prepare.py` counts every pool example drawn from a situation
+  list as a real-range training row (generator 100), whatever its job's
+  split; validation and test stay the random-range examples. Such rows
+  need `play_floor` to matter in training: without it the hands outside a
+  range weigh next to nothing.
 - **Solving the held-out games again.** The check that counts is a net on
   the ranges of its own solves: solve the held-out games again with the
   retrained net, export and solve their leaves, and score the net there.
