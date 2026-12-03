@@ -1159,7 +1159,7 @@ impl PreflopGpu {
             ));
         }
 
-        let ctx = CudaContext::new(0).map_err(e)?;
+        let ctx = crate::gpu::context()?;
         let stream = ctx.new_stream().map_err(e)?;
         unsafe { ctx.disable_event_tracking() };
 

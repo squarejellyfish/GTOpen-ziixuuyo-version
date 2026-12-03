@@ -279,7 +279,7 @@ impl GpuSolver {
             return Err(format!("spot needs ~{:.0} MB VRAM (budget {:.0} MB)",
                 needed as f64 / 1e6, budget_bytes as f64 / 1e6));
         }
-        let ctx = CudaContext::new(0).map_err(e)?;
+        let ctx = context()?;
         let stream = ctx.new_stream().map_err(e)?;
         // Everything in a GpuSolver runs on this one stream, so cudarc's
         // cross-stream event tracking is unnecessary — and the events it
@@ -1724,18 +1724,30 @@ pub fn estimate_vram(spot: &crate::game::Spot) -> u64 {
     spot.vram_estimate_bytes()
 }
 
-/// (free, total) device VRAM in MB for GPU 0, or None if it can't be queried
-/// (no device / driver). Caches the primary-context handle so repeated queries
-/// don't re-init the device; `mem_get_info` always reads live free memory.
+static PICKED: std::sync::Mutex<Option<Arc<CudaContext>>> = std::sync::Mutex::new(None);
+
+/// (free, total) VRAM in MB of the visible GPU with the most free memory, or
+/// None if no device can be queried. Re-picks on every call and keeps the
+/// winner's primary context alive (others are released) so `context()` lands
+/// the next solve on the same card the budget was measured on.
+// ponytail: one global pick; a concurrent re-pick between budget and context() can mismatch them, worst case the solve falls back to CPU.
 pub fn vram_info_mb() -> Option<(u64, u64)> {
-    static MEM_CTX: std::sync::OnceLock<Option<Arc<CudaContext>>> = std::sync::OnceLock::new();
     // Without a CUDA runtime on the machine cudarc panics while loading it;
     // that is "no device" here, not a crash of the caller.
-    let ctx = MEM_CTX
-        .get_or_init(|| std::panic::catch_unwind(|| CudaContext::new(0).ok()).ok().flatten())
-        .as_ref()?;
-    let (free, total) = ctx.mem_get_info().ok()?;
+    let n = std::panic::catch_unwind(|| CudaContext::device_count().ok()).ok().flatten()? as usize;
+    let best = (0..n)
+        .filter_map(|i| { let ctx = CudaContext::new(i).ok()?; let m = ctx.mem_get_info().ok()?; Some((ctx, m)) })
+        .max_by_key(|(_, (free, _))| *free)?;
+    let (free, total) = best.1;
+    *PICKED.lock().unwrap_or_else(|p| p.into_inner()) = Some(best.0);
     Some((free as u64 / 1_000_000, total as u64 / 1_000_000))
+}
+
+/// Context on the GPU last picked by `vram_info_mb` (picking now if none yet).
+pub fn context() -> Result<Arc<CudaContext>, String> {
+    if let Some(ctx) = PICKED.lock().unwrap_or_else(|p| p.into_inner()).clone() { return Ok(ctx); }
+    vram_info_mb().ok_or("no CUDA device")?;
+    PICKED.lock().unwrap_or_else(|p| p.into_inner()).clone().ok_or_else(|| "no CUDA device".into())
 }
 
 /// Per-node offsets (-1 = unlocked) for every lock and for the free
@@ -2177,4 +2189,16 @@ mod tests {
         assert_eq!(lifecycle, 12);
     }
 
+}
+
+#[cfg(test)]
+#[test]
+fn vram_info_picks_most_free_gpu() {
+    let Some((free_mb, _)) = vram_info_mb() else { return };
+    let picked = context().unwrap();
+    for i in 0..CudaContext::device_count().unwrap() as usize {
+        let other = CudaContext::new(i).unwrap().mem_get_info().unwrap().0 as u64 / 1_000_000;
+        assert!(free_mb + 1000 >= other, "picked gpu {} ({free_mb} MB) but gpu {i} has {other} MB", picked.ordinal());
+    }
+    eprintln!("picked gpu {} with {free_mb} MB free", picked.ordinal());
 }

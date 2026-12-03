@@ -71,10 +71,10 @@ impl PreflopGpu {
         }
         // Keep the primary context alive while the selected constructor acquires it.
         // Dropping the probe first tears it down and repeats CUDA initialization.
-        let probe = CudaContext::new(0);
+        let probe = crate::gpu::context();
         let free = match &probe {
             Ok(ctx) => ctx.mem_get_info().map(|(free, _)| free).map_err(e),
-            Err(error) => Err(e(error)),
+            Err(error) => Err(error.clone()),
         };
         let result = Self::adaptive_with_offsets(s, budget_mb, free, true);
         // A game the normal plan cannot hold: the same kernels, the tree

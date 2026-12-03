@@ -863,7 +863,8 @@ impl MwGpuSolver {
     fn build(spot: Arc<MwSpot>, algo: Algorithm, init: Option<&MwSolver>, opts: &MwGpuOptions) -> Result<MwGpuSolver, String> {
         let layout = Layout::build(&spot)?;
         let term = terminals(&spot, &layout);
-        let ctx = CudaContext::new(0).map_err(e)?;
+        crate::gpu::vram_info_mb();
+        let ctx = crate::gpu::context()?;
         let stream = ctx.new_stream().map_err(e)?;
         // One stream: cross-stream event tracking is unnecessary and its
         // events would break graph capture.
