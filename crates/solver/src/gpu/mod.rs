@@ -1946,9 +1946,15 @@ static PICKED: std::sync::Mutex<Option<Arc<CudaContext>>> = std::sync::Mutex::ne
 pub fn vram_info_mb() -> Option<(u64, u64)> {
     // Without a CUDA runtime on the machine cudarc panics while loading it;
     // that is "no device" here, not a crash of the caller.
-    let n = std::panic::catch_unwind(|| CudaContext::device_count().ok()).ok().flatten()? as usize;
+    let n = std::panic::catch_unwind(|| CudaContext::device_count().ok())
+        .ok()
+        .flatten()? as usize;
     let best = (0..n)
-        .filter_map(|i| { let ctx = CudaContext::new(i).ok()?; let m = ctx.mem_get_info().ok()?; Some((ctx, m)) })
+        .filter_map(|i| {
+            let ctx = CudaContext::new(i).ok()?;
+            let m = ctx.mem_get_info().ok()?;
+            Some((ctx, m))
+        })
         .max_by_key(|(_, (free, _))| *free)?;
     let (free, total) = best.1;
     *PICKED.lock().unwrap_or_else(|p| p.into_inner()) = Some(best.0);
@@ -1957,9 +1963,15 @@ pub fn vram_info_mb() -> Option<(u64, u64)> {
 
 /// Context on the GPU last picked by `vram_info_mb` (picking now if none yet).
 pub fn context() -> Result<Arc<CudaContext>, String> {
-    if let Some(ctx) = PICKED.lock().unwrap_or_else(|p| p.into_inner()).clone() { return Ok(ctx); }
+    if let Some(ctx) = PICKED.lock().unwrap_or_else(|p| p.into_inner()).clone() {
+        return Ok(ctx);
+    }
     vram_info_mb().ok_or("no CUDA device")?;
-    PICKED.lock().unwrap_or_else(|p| p.into_inner()).clone().ok_or_else(|| "no CUDA device".into())
+    PICKED
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .clone()
+        .ok_or_else(|| "no CUDA device".into())
 }
 
 /// Per-node offsets (-1 = unlocked) for every lock and for the free
@@ -2647,11 +2659,17 @@ mod tests {
 #[cfg(test)]
 #[test]
 fn vram_info_picks_most_free_gpu() {
-    let Some((free_mb, _)) = vram_info_mb() else { return };
+    let Some((free_mb, _)) = vram_info_mb() else {
+        return;
+    };
     let picked = context().unwrap();
     for i in 0..CudaContext::device_count().unwrap() as usize {
         let other = CudaContext::new(i).unwrap().mem_get_info().unwrap().0 as u64 / 1_000_000;
-        assert!(free_mb + 1000 >= other, "picked gpu {} ({free_mb} MB) but gpu {i} has {other} MB", picked.ordinal());
+        assert!(
+            free_mb + 1000 >= other,
+            "picked gpu {} ({free_mb} MB) but gpu {i} has {other} MB",
+            picked.ordinal()
+        );
     }
     eprintln!("picked gpu {} with {free_mb} MB free", picked.ordinal());
 }

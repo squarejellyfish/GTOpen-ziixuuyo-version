@@ -2,6 +2,14 @@
 
 What changed in GTOpen, newest first, in plain words. The version you are running shows at the right end of the app's top bar.
 
+## 1.18.0 - 2026-12-03
+
+- New **Study Lab** section (top left, beside GTOPEN): review saved study sessions without changing anything. Pick a session and a hand to see the original screenshot, the action timeline, the review notes, both players' ranges and the saved strategy at every saved spot.
+- **Open in GTOpen** takes the start of a saved street to Setup for review. Setup only changes when you press APPLY TO SETUP, and nothing solves until you press BUILD TREE and SOLVE.
+- A range typed or pasted into Setup is now solved exactly as written, tiny weights included, until you paint, clear or fill the grid.
+- With more than one graphics card, GTOpen now solves on the one with the most free memory.
+- Restart GTOpen after updating: the Study Lab needs the new server.
+
 ## 1.17.0 - 2026-12-03
 
 - Browse Postflop: a new **WHY** view, after EXPLOIT. It shows why each hand bets: what the bet gains over a check, split into **value** (worse hands put money in), **bluff** (better hands fold), **denial** (worse hands fold instead of seeing a free card) and **draw** (a bigger pot for when it hits).

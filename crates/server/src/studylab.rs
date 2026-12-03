@@ -39,7 +39,10 @@ pub fn routes_at<S: Clone + Send + Sync + 'static>(root: PathBuf) -> Router<S> {
     let s4 = snap.clone();
     let s5 = snap;
     Router::new()
-        .route("/api/study/sessions", get(move || serve(s1, vec![], "index.json")))
+        .route(
+            "/api/study/sessions",
+            get(move || serve(s1, vec![], "index.json")),
+        )
         .route(
             "/api/study/sessions/{sid}",
             get(move |UrlPath(sid): UrlPath<String>| serve(s2, vec![sid], "session.json")),
@@ -80,13 +83,19 @@ pub fn safe_id(s: &str) -> bool {
     !b.is_empty()
         && b.len() <= 81
         && b[0].is_ascii_alphanumeric()
-        && b.iter().all(|&c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'.' | b'-'))
+        && b.iter()
+            .all(|&c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'.' | b'-'))
         && !s.contains("..")
 }
 
 fn not_found(msg: &str) -> Response {
     let body = serde_json::json!({ "error": msg }).to_string();
-    (StatusCode::NOT_FOUND, [(header::CONTENT_TYPE, "application/json")], body).into_response()
+    (
+        StatusCode::NOT_FOUND,
+        [(header::CONTENT_TYPE, "application/json")],
+        body,
+    )
+        .into_response()
 }
 
 /// Resolve `snap/dirs.../name` without following symlinks; `None` when any
@@ -147,13 +156,18 @@ mod tests {
     use tower::ServiceExt;
 
     fn fixture(tag: &str) -> PathBuf {
-        let root = std::env::temp_dir().join(format!("gtopen-studylab-test-{tag}-{}", std::process::id()));
+        let root =
+            std::env::temp_dir().join(format!("gtopen-studylab-test-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let s = root.join("snapshot/sess-1");
         std::fs::create_dir_all(s.join("hands")).unwrap();
         std::fs::create_dir_all(s.join("solves")).unwrap();
         std::fs::create_dir_all(s.join("screenshots")).unwrap();
-        std::fs::write(root.join("snapshot/index.json"), r#"{"sessions":[{"id":"sess-1"}]}"#).unwrap();
+        std::fs::write(
+            root.join("snapshot/index.json"),
+            r#"{"sessions":[{"id":"sess-1"}]}"#,
+        )
+        .unwrap();
         std::fs::write(s.join("session.json"), r#"{"id":"sess-1"}"#).unwrap();
         std::fs::write(s.join("hands/123.json"), r#"{"id":"123"}"#).unwrap();
         std::fs::write(s.join("solves/123_flop.json"), r#"{"name":"123_flop"}"#).unwrap();
@@ -185,9 +199,18 @@ mod tests {
         let (s, _, b) = get(&root, "/api/study/sessions").await;
         assert_eq!(s, StatusCode::OK);
         assert!(b.contains("sess-1"));
-        assert!(get(&root, "/api/study/sessions/sess-1").await.2.contains("\"id\""));
-        assert!(get(&root, "/api/study/sessions/sess-1/hands/123").await.2.contains("123"));
-        assert!(get(&root, "/api/study/sessions/sess-1/solves/123_flop").await.2.contains("123_flop"));
+        assert!(get(&root, "/api/study/sessions/sess-1")
+            .await
+            .2
+            .contains("\"id\""));
+        assert!(get(&root, "/api/study/sessions/sess-1/hands/123")
+            .await
+            .2
+            .contains("123"));
+        assert!(get(&root, "/api/study/sessions/sess-1/solves/123_flop")
+            .await
+            .2
+            .contains("123_flop"));
         let (s, ct, _) = get(&root, "/api/study/sessions/sess-1/screenshots/123").await;
         assert_eq!((s, ct.as_str()), (StatusCode::OK, "image/png"));
         let _ = std::fs::remove_dir_all(&root);
@@ -220,23 +243,39 @@ mod tests {
         let root = fixture("link");
         let s = root.join("snapshot/sess-1");
         std::os::unix::fs::symlink(root.join("secret.json"), s.join("hands/999.json")).unwrap();
-        std::os::unix::fs::symlink(root.join("snapshot/sess-1"), root.join("snapshot/alias")).unwrap();
+        std::os::unix::fs::symlink(root.join("snapshot/sess-1"), root.join("snapshot/alias"))
+            .unwrap();
         let (st, _, b) = get(&root, "/api/study/sessions/sess-1/hands/999").await;
         assert_eq!(st, StatusCode::NOT_FOUND);
         assert!(!b.contains("secret"));
-        assert_eq!(get(&root, "/api/study/sessions/alias").await.0, StatusCode::NOT_FOUND);
-        assert_eq!(get(&root, "/api/study/sessions/alias/hands/123").await.0, StatusCode::NOT_FOUND);
+        assert_eq!(
+            get(&root, "/api/study/sessions/alias").await.0,
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            get(&root, "/api/study/sessions/alias/hands/123").await.0,
+            StatusCode::NOT_FOUND
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 
     #[tokio::test]
     async fn only_get_is_routed() {
         let root = fixture("post");
-        for uri in ["/api/study/sessions", "/api/study/sessions/sess-1/hands/123"] {
+        for uri in [
+            "/api/study/sessions",
+            "/api/study/sessions/sess-1/hands/123",
+        ] {
             for m in ["POST", "PUT", "DELETE"] {
                 let app: Router = routes_at(root.clone());
                 let res = app
-                    .oneshot(Request::builder().method(m).uri(uri).body(Body::empty()).unwrap())
+                    .oneshot(
+                        Request::builder()
+                            .method(m)
+                            .uri(uri)
+                            .body(Body::empty())
+                            .unwrap(),
+                    )
                     .await
                     .unwrap();
                 assert_eq!(res.status(), StatusCode::METHOD_NOT_ALLOWED, "{m} {uri}");
@@ -247,19 +286,31 @@ mod tests {
 
     #[tokio::test]
     async fn missing_snapshot_is_an_empty_library() {
-        let root = std::env::temp_dir().join(format!("gtopen-studylab-none-{}", std::process::id()));
+        let root =
+            std::env::temp_dir().join(format!("gtopen-studylab-none-{}", std::process::id()));
         let (s, _, b) = get(&root, "/api/study/sessions").await;
         assert_eq!(s, StatusCode::OK);
         assert!(b.contains("\"missing\":true"));
-        assert_eq!(get(&root, "/api/study/sessions/sess-1").await.0, StatusCode::NOT_FOUND);
+        assert_eq!(
+            get(&root, "/api/study/sessions/sess-1").await.0,
+            StatusCode::NOT_FOUND
+        );
     }
 
     #[test]
     fn ids_are_never_paths() {
-        for ok in ["sess-1", "1234567890", "1234567890_flop", "2030-01-01_0100-0200", "a.b"] {
+        for ok in [
+            "sess-1",
+            "1234567890",
+            "1234567890_flop",
+            "2030-01-01_0100-0200",
+            "a.b",
+        ] {
             assert!(safe_id(ok), "{ok}");
         }
-        for bad in ["", "..", "a..b", ".x", "a/b", "a\\b", "/etc", "a b", "#1", "%2e", "é"] {
+        for bad in [
+            "", "..", "a..b", ".x", "a/b", "a\\b", "/etc", "a b", "#1", "%2e", "é",
+        ] {
             assert!(!safe_id(bad), "{bad}");
         }
     }
