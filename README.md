@@ -126,7 +126,7 @@ Solve the setup across a 47, 95, 184 or 1,755 flop subset and read strategy, EV,
 
 ### Study Lab
 
-Review saved study sessions read-only: screenshot, action timeline, narrative, range matrices and the archived strategy at each saved node. **Open in GTOpen** stages a saved street root in Setup for a fresh native solve. [Details](docs/study_lab.md).
+A hand tracker for GGPoker cash games. Upload your hand histories (one file or a whole folder), then sort and filter every hand, tag hands with a colour and a note, open one to see it street by street or replay it at a table, and chart your results in big blinds beside an all-in EV line. GTOpen can be shared, so every upload names its uploader; uploaders are labels, not logins. The hands stay on your machine in `saves/hands/`. [Details](docs/study_lab.md).
 
 *Screenshots are from versions 1.6 and 1.10 (November 2026), solved on the CPU.*
 

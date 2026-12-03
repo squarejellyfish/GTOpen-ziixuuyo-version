@@ -418,6 +418,19 @@ and the sweep's Reports view name the players by seat (BB, BTN) when the
 sweep's saved `spot.positions` has them, else OOP / IP; the saved name ends in
 the bettor's name ("Find best size JsTh6d BB").
 
+## Study Lab (hand tracker)
+
+GGPoker cash hand histories in, a sortable hand table, a side panel and a
+replayer, and a results chart out. See `docs/study_lab.md`. Server:
+`crates/server/src/hands/` (`gg.rs` parser, `allin.rs` exact all-in
+equity, `mod.rs` store + `/api/hands/…`). Page: `web/js/hand_lab.js`,
+`hand_panel.js`, `hand_lab_data.js` (`node tools/test_hand_lab.mjs`).
+Money is integer cents. Stored hands keep their raw text, so every parser
+change bumps `PARSER_VERSION`: the server then re-parses old hands at start,
+keeping tags and notes. Hand histories are private and are NEVER committed
+(the repo is public): tests use made-up fixtures, and a real file is checked
+only locally with the ignored `reference_file` test.
+
 ## The standard study recipe (used for everything in gtopen-studies)
 
 1. Build the villain-realistic tree; solve a baseline (~400-500 iters); SAVE it.

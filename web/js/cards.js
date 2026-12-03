@@ -93,3 +93,18 @@ export function comboPretty(c1, c2) {
   let [a, b] = rank(c1) >= rank(c2) ? [c1, c2] : [c2, c1];
   return [a, b];
 }
+
+/** A card tile (`.bcard`, `.bcard mini`, `.bcard micro`) for "Kh". */
+export function cardChip(cs, cls = 'bcard') {
+  const d = document.createElement('div');
+  const r = cs[0], s = cs[1];
+  d.className = `${cls} cbg-${s}`;
+  d.innerHTML = `<span class="rank">${r}</span><span class="pip">${SUIT_GLYPH[s]}</span>`;
+  return d;
+}
+
+export function facedownChip(cls = 'bcard') {
+  const d = document.createElement('div');
+  d.className = `${cls} facedown`;
+  return d;
+}
