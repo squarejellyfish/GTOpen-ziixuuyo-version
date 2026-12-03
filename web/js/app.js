@@ -11,6 +11,8 @@ import { initReports } from './reports.js';
 import { initBrowseBestSize } from './best_size.js';
 import { initTrust } from './trust.js';
 import { allinThresholdPercent, allinThresholdRequest } from './threshold.js';
+import { initStudyLab } from './studylab.js';
+import { stagedSpot, spotRequestFromStage, exactRangeText, chips } from './study_data.js';
 import { createPostflopIcm, icmFingerprint } from './postflop_icm.js';
 import { initPixelGrids } from './pixel_grid.js';
 import { initVersion } from './version.js';
@@ -25,7 +27,26 @@ initVersion($('app-version'), api.version, $('app-restart'));
 // ---------------------------------------------------------------------------
 
 const tabs = document.querySelectorAll('.tab');
+// Two top-level sections: Study Lab (one view) and GTOpen (the native tabs).
+// Any native showTab() call lands in the GTOpen section; the last native tab
+// is where the GTOpen section button returns to.
+let section = 'gtopen';
+let nativeTab = 'preflop';
+let studyLab = null; // set once the Study Lab is initialized (bottom of file)
 function showTab(name) {
+  const study = name === 'study';
+  if (!study) {
+    nativeTab = name;
+    // leaving (or never in) the Lab: cancel its pending loads so a late
+    // response can neither repaint it nor rewrite this section's URL.
+    // Must run before `section` changes; harmless when already suspended.
+    studyLab?.suspend();
+  }
+  section = study ? 'study' : 'gtopen';
+  document.querySelectorAll('.section-btn').forEach(b =>
+    b.classList.toggle('active', b.dataset.section === section));
+  $('tabs').classList.toggle('hidden', study);
+  if (!study && location.hash.startsWith('#study')) history.replaceState(null, '', location.pathname + location.search);
   tabs.forEach(t => t.classList.toggle('active', t.dataset.tab === name));
   document.querySelectorAll('.view').forEach(v =>
     v.classList.toggle('active', v.id === `view-${name}`));
@@ -36,8 +57,20 @@ function showTab(name) {
   if (name === 'browse' && state.built) browser.refresh();
   if (name === 'setup') drawChart(chartHistory); // canvas can't size/draw while hidden
   renderStrip();
+  if (study) studyLab?.redraw();
 }
 tabs.forEach(t => t.addEventListener('click', () => showTab(t.dataset.tab)));
+const studyRoute = () => location.hash.replace(/^#study\/?/, '').split('/').filter(Boolean).map(decodeURIComponent);
+function showSection(sec) {
+  if (sec === 'study') {
+    showTab('study');
+    studyLab.open(studyRoute()).catch(e => toast(`Study Lab: ${e.message}`, true));
+  } else {
+    showTab(nativeTab);
+  }
+}
+document.querySelectorAll('.section-btn').forEach(b =>
+  b.addEventListener('click', () => showSection(b.dataset.section)));
 
 const state = {
   built: false,
@@ -54,7 +87,14 @@ const state = {
 
   board: [],          // card strings
   polling: null,
+  // exact range text per player ({text, gridText}): the last validated text
+  // applied to that player (typed, Study Lab stage, load, restore) is sent
+  // verbatim; painting, clear or fill on the grid drops it (RangeEditor
+  // onChange). Player/view switches never touch it.
+  exactRanges: [null, null],
+  studyStage: null,   // staged Study Lab spot awaiting review in SETUP
 };
+const rangeText = p => exactRangeText(state.exactRanges[p], editor.textFor(p));
 
 /** Postflop screens that show the shared spot strip (the Preflop Lab and the
  *  3-way tab have their own sessions). */
@@ -72,6 +112,11 @@ const editor = new RangeEditor($('range-matrix'), {
   countEl: $('range-combo-count'),
   brushEl: $('brush-weight'),
   brushValEl: $('brush-weight-val'),
+  onChange: (p, text) => {
+    state.exactRanges[p] = text ? { text, gridText: editor.textFor(p) } : null;
+    if (state.studyStage?.applied) updateStageStatus();
+  },
+  displayText: (p, gridText) => exactRangeText(state.exactRanges[p], gridText),
 });
 
 document.querySelectorAll('.rtab').forEach(b => {
@@ -136,7 +181,17 @@ function preflopKey() {
 
 /** Load a preflop-lab export into SETUP: both ranges, pot, stack, tab labels.
  *  Also remembered so BUILD TREE hands the preflop line to Browse's ribbon. */
+/** Another source is replacing SETUP: a staged/applied Study Lab spot no
+ *  longer describes it. */
+function dropStudyStage() {
+  if (!state.studyStage) return;
+  state.studyStage = null;
+  renderStudyStage();
+}
+
 async function applyExportedSpot(ex) {
+  state.exactRanges = [null, null];
+  dropStudyStage();
   $('cfg-pot').value = ex.pot_bb;
   $('cfg-stack').value = ex.eff_stack_bb;
   if (ex.rake_pct != null) $('cfg-rake').value = ex.rake_pct;
@@ -173,6 +228,7 @@ async function applyExportedSpot(ex) {
  *  Used by LOAD (SETUP must describe the loaded solve) and by the last-spot
  *  restore at the bottom of this file. */
 async function applySpotToSetup(spot, { ranges = true } = {}) {
+  if (ranges) { state.exactRanges = [null, null]; dropStudyStage(); }
   $('setup-preflop-preview')?.classList.add('hidden');
   if (spot.starting_pot != null) $('cfg-pot').value = spot.starting_pot;
   if (spot.effective_stack != null) $('cfg-stack').value = spot.effective_stack;
@@ -377,8 +433,8 @@ function currentSpotRequest({ quiet = false } = {}) {
   }
   return {
     board: state.board.join(''),
-    range_oop: editor.textFor(0),
-    range_ip: editor.textFor(1),
+    range_oop: rangeText(0),
+    range_ip: rangeText(1),
     starting_pot: +$('cfg-pot').value,
     effective_stack: +$('cfg-stack').value,
     rake_pct: +$('cfg-rake').value,
@@ -952,7 +1008,8 @@ async function pollStatus() {
   // finished (AFTER state.solved is settled above, so the tab switch renders)
   if (firstPoll) {
     firstPoll = false;
-    if (st.tree) {
+    // a Study Lab deep link keeps the user in the Lab
+    if (st.tree && section !== 'study') {
       // Deep link: open Browse at a node, e.g. /#line=a1,a1,cQh
       // (a<i> = action index i, c<card> = turn/river card). Honored whenever
       // a tree exists — done, stopped and mid-solve are all browsable.
@@ -1289,6 +1346,8 @@ initPreflopLab({
 
 /** Apply a report's spot + a chosen board into SETUP, then build and solve. */
 async function openReportSpot(spot, board, steps = []) {
+  state.exactRanges = [null, null];
+  dropStudyStage();
   $('cfg-pot').value = spot.starting_pot;
   $('cfg-stack').value = spot.effective_stack;
   $('cfg-rake').value = spot.rake_pct;
@@ -1404,6 +1463,161 @@ syncMwRunState();
 try {
   if (lastSpot) applySpotToSetup(lastSpot, { ranges: false }).catch(() => {});
 } catch {}
+
+// ---------------------------------------------------------------------------
+// Study Lab (read-only) and its staged hand-off into SETUP
+// ---------------------------------------------------------------------------
+
+const escHtml = x => String(x ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+/** Review panel for a spot staged from the Study Lab. SETUP's fields stay
+ *  untouched until APPLY; BUILD TREE and SOLVE stay the user's own clicks. */
+function renderStudyStage() {
+  const el = $('panel-study-stage');
+  const stg = state.studyStage;
+  el.classList.toggle('hidden', !stg);
+  if (!stg) { el.innerHTML = ''; return; }
+  const st = stg.spot, bb = st.bb_cents;
+  const u = v => `${+v.toFixed(4)}${st.units === 'bb' ? 'bb' : 'c'}`;
+  const combos = t => t.split(',').filter(Boolean).length;
+  const sizeRows = [['OOP bet', 'oop', 'bet'], ['OOP raise', 'oop', 'raise'], ['OOP donk', 'oop', 'donk'], ['IP bet', 'ip', 'bet'], ['IP raise', 'ip', 'raise']]
+    .map(([l, w, k]) => `<tr><td>${l}</td>${[0, 1, 2].map(i => `<td class="mono">${escHtml(st.sizes[w][i][k]) || '<span class="dim">—</span>'}</td>`).join('')}</tr>`).join('');
+  const prof = st.profile;
+  el.innerHTML = `
+    <h2><span class="setup-step">00</span> Staged from Study Lab <span class="dim">hand #${escHtml(st.source.hand)} · ${escHtml(st.source.street)} root · ${escHtml(st.source.solve)}</span></h2>
+    <div id="stage-status" class="pfl-preview-note"></div>
+    <div class="study-stage">
+      <table class="sizes-table study-stage-table"><tbody>
+        <tr><td>Board</td><td class="mono" colspan="3">${escHtml(st.board.join(' '))}</td></tr>
+        <tr><td>Starting pot</td><td class="mono" colspan="3">${u(st.starting_pot)} <span class="dim">(${chips(st.pot_cents, bb)})</span></td></tr>
+        <tr><td>Effective stack</td><td class="mono" colspan="3">${u(st.effective_stack)} <span class="dim">(${chips(st.stack_cents, bb)})</span></td></tr>
+        <tr><td>Rake · all-in threshold</td><td class="mono" colspan="3">${st.rake_pct}% (cap ${st.rake_cap}) · ${st.allin_threshold_pct}% · add all-in ${st.add_allin ? 'on' : 'off'}</td></tr>
+        <tr><td>OOP range · ${escHtml(st.positions.oop)}</td><td class="mono" colspan="3">${combos(st.range_oop)} tokens, ${st.range_oop.length.toLocaleString()} chars — sent verbatim</td></tr>
+        <tr><td>IP range · ${escHtml(st.positions.ip)}</td><td class="mono" colspan="3">${combos(st.range_ip)} tokens, ${st.range_ip.length.toLocaleString()} chars — sent verbatim</td></tr>
+      </tbody></table>
+      <div>
+        <div class="study-segrow"><span class="dim">Bet menus</span><div class="seg" id="stage-menus">
+          <button data-p="0" class="${stg.useProfile ? '' : 'active'}">SOURCE MENUS</button>
+          <button data-p="1" class="${stg.useProfile ? 'active' : ''}" ${prof ? '' : 'disabled'} data-tip="${escHtml(prof ? prof.label + '. ' + (prof.scope || '') : 'No sizing profile in this snapshot.')}">MY SIZING PROFILE · FUTURE PRESET</button></div></div>
+        <table class="sizes-table"><thead><tr><th></th><th>flop</th><th>turn</th><th>river</th></tr></thead><tbody>${sizeRows}</tbody></table>
+      </div>
+    </div>
+    <details class="rep-settings" open><summary>Engine, model and sizing differences (${st.differences.length})</summary>
+      <ul class="study-diffs">${st.differences.map(d => `<li>${escHtml(d)}</li>`).join('')}</ul>
+      <div class="study-src">Source menus: ${st.source_menus.map(escHtml).join(' · ')}</div>
+      <div class="study-src">${escHtml(st.range_note)}</div>
+    </details>
+    <div class="btn-row">
+      <button id="stage-apply" class="btn primary">${stg.applied ? 'RE-APPLY TO SETUP' : 'APPLY TO SETUP'}</button>
+      <button id="stage-discard" class="btn ghost">DISCARD</button>
+      <button id="stage-back" class="btn ghost">BACK TO STUDY LAB</button>
+    </div>`;
+  el.querySelectorAll('#stage-menus button').forEach(b => b.addEventListener('click', () => {
+    stg.useProfile = b.dataset.p === '1';
+    stg.spot = stagedSpot(stg.solve, stg.hand, { useProfile: stg.useProfile });
+    stg.applied = false;
+    renderStudyStage();
+  }));
+  $('stage-apply').addEventListener('click', () => applyStudyStage());
+  $('stage-discard').addEventListener('click', () => { state.studyStage = null; renderStudyStage(); });
+  $('stage-back').addEventListener('click', () => showSection('study'));
+  updateStageStatus();
+}
+
+/** Fields where SETUP no longer matches the applied stage (empty = same). */
+function stageDiffs(st) {
+  const cur = currentSpotRequest();
+  if (!cur) return ['board'];
+  const want = spotRequestFromStage(st);
+  const num = x => Math.round(+x * 1e6) / 1e6;
+  const sizes = a => JSON.stringify(a.map(z => [z.bet || '', z.raise || '', z.donk || ''].map(t => t.trim())));
+  const out = [];
+  if (cur.board !== want.board) out.push('board');
+  if (cur.range_oop !== want.range_oop) out.push('OOP range');
+  if (cur.range_ip !== want.range_ip) out.push('IP range');
+  if (num(cur.starting_pot) !== num(want.starting_pot)) out.push('pot');
+  if (num(cur.effective_stack) !== num(want.effective_stack)) out.push('stack');
+  if (num(cur.rake_pct) !== num(want.rake_pct) || num(cur.rake_cap) !== num(want.rake_cap)) out.push('rake');
+  if (num(allinThresholdPercent(cur.allin_threshold)) !== num(want.allin_threshold) || cur.add_allin !== want.add_allin) out.push('all-in settings');
+  if (sizes(cur.oop) !== sizes(want.oop) || sizes(cur.ip) !== sizes(want.ip)) out.push('bet menus');
+  return out;
+}
+
+function updateStageStatus() {
+  const el = $('stage-status');
+  const stg = state.studyStage;
+  if (!el || !stg) return;
+  if (!stg.applied) {
+    el.className = 'pfl-preview-note';
+    el.innerHTML = 'Review before applying. SETUP changes only when you press APPLY TO SETUP; nothing is built or solved until you press BUILD TREE and SOLVE. The current solve session is untouched.';
+    return;
+  }
+  const d = stageDiffs(stg.spot);
+  el.className = 'pfl-preview-note' + (d.length ? '' : ' converged');
+  el.innerHTML = d.length
+    ? `<b>SETUP has changed since it was applied</b> (${escHtml(d.join(', '))}). BUILD TREE now solves your edited spot, not the staged one; RE-APPLY restores the staged values.`
+    : '<b>Applied to SETUP and unchanged.</b> Press BUILD TREE and SOLVE yourself. Both saved ranges are sent verbatim until you paint, clear or fill a range grid.';
+}
+// any SETUP edit refreshes the applied-stage badge (after the field's own handler)
+['input', 'change', 'click'].forEach(ev => $('view-setup').addEventListener(ev, e => {
+  if (state.studyStage?.applied && !e.target.closest('#panel-study-stage')) setTimeout(updateStageStatus, 0);
+}));
+
+async function applyStudyStage() {
+  const stg = state.studyStage;
+  const st = stg.spot;
+  // validate both exact texts first: a refused parse must leave SETUP as is
+  try {
+    await api.parseRange(st.range_oop);
+    await api.parseRange(st.range_ip);
+  } catch (e) { toast(`range refused, SETUP unchanged: ${e.message}`, true); return; }
+  // a previous Preflop Lab export no longer describes SETUP
+  state.pendingPreflop = null;
+  state.pendingPreflopKey = null;
+  $('setup-preflop-preview')?.classList.add('hidden');
+  document.querySelectorAll('.rtab').forEach((x, i) => { x.textContent = i ? 'IP' : 'OOP'; });
+  $('cfg-pot').value = st.starting_pot;
+  $('cfg-stack').value = st.effective_stack;
+  $('cfg-rake').value = st.rake_pct;
+  $('cfg-rakecap').value = st.rake_cap;
+  $('cfg-allinthr').value = st.allin_threshold_pct;
+  $('cfg-addallin').checked = !!st.add_allin;
+  postflopIcm.set(null); // study snapshots are cash spots
+  state.board = [...st.board];
+  renderBoardInput(); renderDeckPicker();
+  for (const who of ['oop', 'ip']) {
+    st.sizes[who].forEach((sz, i) => {
+      for (const kind of ['bet', 'raise', 'donk']) {
+        const input = document.querySelector(`#sizes-body input[data-who="${who}"][data-kind="${kind}"][data-street="${i}"]`);
+        if (input && !input.disabled) input.value = sz[kind] || '';
+      }
+    });
+  }
+  editor.setPlayer(1);
+  await editor.setWeightsFromText(st.range_ip);
+  editor.setPlayer(0);
+  await editor.setWeightsFromText(st.range_oop);
+  document.querySelectorAll('.rtab').forEach(x => x.classList.toggle('active', x.dataset.player === '0'));
+  // setWeightsFromText -> onChange already holds both texts verbatim
+  stg.applied = true;
+  refreshSession();
+  renderStudyStage();
+  toast('applied to SETUP — review, then BUILD TREE');
+}
+
+studyLab = initStudyLab({
+  toast,
+  onOpenInGTOpen: (spot, solve, hand) => {
+    state.studyStage = { spot, solve, hand, useProfile: false, applied: false };
+    renderStudyStage();
+    showTab('setup');
+    $('panel-study-stage').scrollIntoView({ block: 'start' });
+  },
+});
+if (location.hash.startsWith('#study')) showSection('study');
+// deep links typed or pasted into an open page (the Lab's own navigation
+// uses replaceState, which does not fire this)
+window.addEventListener('hashchange', () => { if (location.hash.startsWith('#study')) showSection('study'); });
 
 // initial status poll (e.g. after page reload during a solve)
 pollStatus();

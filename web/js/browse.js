@@ -3331,7 +3331,7 @@ function fmt(x) {
   return x.toFixed(2);
 }
 
-function computeActionColors(actions, pot) {
+export function computeActionColors(actions, pot) {
   return actions.map(a => {
     if (a.kind === 'bet' || a.kind === 'raise') {
       return betShade(a.amount, pot);

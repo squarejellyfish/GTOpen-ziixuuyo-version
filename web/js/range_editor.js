@@ -10,6 +10,11 @@ export class RangeEditor {
     this.countEl = opts.countEl;
     this.brushEl = opts.brushEl;
     this.brushValEl = opts.brushValEl;
+    // onChange(player, text|null): a range was mutated — text = the validated
+    // text just applied, null = painted/cleared/filled on the grid.
+    // displayText(player, gridText): what the text box shows for a player.
+    this.onChange = opts.onChange || (() => {});
+    this.displayText = opts.displayText || ((p, t) => t);
     // two ranges: weights arrays of 1326
     this.ranges = [new Float32Array(1326), new Float32Array(1326)];
     this.player = 0;
@@ -88,6 +93,7 @@ export class RangeEditor {
     for (const [a, b] of combos) this.weights[comboIndex(a, b)] = w;
     this.renderCell(i, j);
     this.updateCount();
+    this.onChange(this.player, null);
   }
 
   renderCell(i, j) {
@@ -118,7 +124,7 @@ export class RangeEditor {
   }
 
   syncText() {
-    this.textEl.value = weightsToText(Array.from(this.weights));
+    this.textEl.value = this.displayText(this.player, weightsToText(Array.from(this.weights)));
   }
 
   setPlayer(p) {
@@ -131,10 +137,12 @@ export class RangeEditor {
     // capture the target: switching the OOP/IP tab while the parse is in
     // flight must not land these weights on the newly selected player
     const player = this.player;
+    const text = this.textEl.value;
     try {
-      const res = await api.parseRange(this.textEl.value);
+      const res = await api.parseRange(text);
       this.ranges[player] = Float32Array.from(res.weights);
       this.errorEl.hidden = true;
+      this.onChange(player, text.trim());
       this.render();
     } catch (e) {
       this.errorEl.textContent = `range error: ${e.message}`;
@@ -149,12 +157,14 @@ export class RangeEditor {
 
   clear() {
     this.ranges[this.player].fill(0);
+    this.onChange(this.player, null);
     this.render();
     this.syncText();
   }
 
   fillAll() {
     this.ranges[this.player].fill(1);
+    this.onChange(this.player, null);
     this.render();
     this.syncText();
   }

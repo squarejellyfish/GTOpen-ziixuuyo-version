@@ -116,6 +116,10 @@ Solve the setup across a 47, 95, 184 or 1,755 flop subset and read strategy, EV,
 - **Vs modeled villain** runs the report against a player model, with the same trust dial.
 - **Best size sweep** finds the best single size on each flop, marks the sizes the solves cannot separate, and shows the EV given up by always using one size.
 
+### Study Lab
+
+Review saved study sessions read-only: screenshot, action timeline, narrative, range matrices and the archived strategy at each saved node. **Open in GTOpen** stages a saved street root in Setup for a fresh native solve. [Details](docs/study_lab.md).
+
 ### Beta 3-Way
 
 Build, solve and browse three-player postflop spots on one page, with per-seat stacks, side pots and ICM. This part is still in beta.

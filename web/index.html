@@ -14,6 +14,10 @@
 <div id="app">
   <header id="topbar">
     <div class="wordmark"><span>GTO</span>pen<em>open-source solver</em></div>
+    <nav id="sections" aria-label="Application sections">
+      <button class="section-btn" data-section="study" data-tip="Study Lab: read-only review of saved study sessions — hands, screenshots, timelines and archived strategies.">STUDY LAB</button>
+      <button class="section-btn active" data-section="gtopen" data-tip="GTOpen: the native solver — Preflop Lab, Setup, Solve, Browse, Reports and 3-way.">GTOPEN</button>
+    </nav>
     <nav id="tabs">
       <button class="tab active" data-tab="preflop">00 · PREFLOP LAB</button>
       <button class="tab" data-tab="setup">01 · POSTFLOP SETUP &amp; SOLVE</button>
@@ -53,6 +57,58 @@
     <button id="error-dismiss" class="btn ghost xs" aria-label="Dismiss error">✕</button>
   </div>
 
+  <!-- ============================ STUDY LAB ============================= -->
+  <main id="view-study" class="view">
+    <div class="setup-heading">
+      <div><h1>Study Lab</h1><p>Review saved study sessions: hands, screenshots, action timelines and the archived strategies. Read-only — new solving happens in GTOpen.</p></div>
+      <span class="setup-format">READ-ONLY · HISTORICAL EVIDENCE</span>
+    </div>
+    <div class="study-layout">
+      <section class="panel rep-sidebar study-sidebar" aria-label="Sessions and hands">
+        <h2>Sessions</h2>
+        <div id="st-sessions" role="list"></div>
+        <h2 class="rep-library-heading">Hands <span id="st-hand-count"></span></h2>
+        <div id="st-hands" role="list"></div>
+      </section>
+      <div class="study-main">
+        <div id="st-empty" class="panel rep-empty-state"><h2>Study Lab</h2><p>Loading sessions…</p></div>
+        <div id="st-hand" class="hidden">
+          <section class="panel" id="st-head"></section>
+          <section class="panel"><h2>Hand timeline <span class="dim">recorded actions · click a decision to inspect it</span></h2><div id="st-timeline" class="study-ribbon"></div></section>
+          <section class="panel" id="st-inspector" tabindex="0" aria-label="Strategy inspector. Arrow keys move through the saved tree.">
+            <h2>Strategy inspector <span class="dim" id="st-engine"></span></h2>
+            <div class="study-streetbar"><div class="seg" id="st-streets" aria-label="Street"></div><div id="st-solveboard" class="study-solveboard" aria-label="Board of the selected saved solve"></div><span id="st-conv" class="mono dim"></span></div>
+            <div id="st-prov" class="study-prov"></div>
+            <div id="st-ribbon" class="study-ribbon" aria-label="Saved action tree"></div>
+            <div id="st-nodehead" class="study-nodehead"></div>
+            <div id="st-handoff" class="study-handoff"></div>
+            <div class="study-grid">
+              <div class="study-matrices">
+                <div><div class="study-mlabel" id="st-mlabel-a"></div><div id="st-matrix-a" class="matrix browse"></div></div>
+                <div><div class="study-mlabel" id="st-mlabel-b"></div><div id="st-matrix-b" class="matrix browse"></div></div>
+              </div>
+              <div class="study-side">
+                <div id="st-actions"></div>
+                <div id="st-legend" class="legend"></div>
+                <div id="st-hero"></div>
+                <div id="st-combos"></div>
+              </div>
+            </div>
+            <div class="study-grid2">
+              <section id="st-buckets"></section>
+              <section><div id="st-eqnote"></div><canvas id="st-eqcanvas" class="study-canvas"></canvas><canvas id="st-convcanvas" class="study-canvas study-conv"></canvas></section>
+            </div>
+          </section>
+          <div class="study-grid2">
+            <section class="panel"><h2>Review narrative</h2><div id="st-narrative" class="study-prose"></div></section>
+            <section class="panel"><h2>Original screenshot</h2><div id="st-shot"></div></section>
+          </div>
+        </div>
+        <section class="panel study-notes"><h2>Session notes <span class="dim">copied from the source report, with provenance</span></h2><div id="st-notes" class="study-prose"></div></section>
+      </div>
+    </div>
+  </main>
+
   <!-- ======================= POSTFLOP SETUP & SOLVE ======================= -->
   <!-- One page: set the spot up (01 to 04), then build and solve it (05). -->
   <main id="view-setup" class="view">
@@ -60,6 +116,7 @@
       <div><h1>Postflop setup &amp; solve</h1></div>
       <span class="setup-format">HEADS-UP · FLOP / TURN / RIVER</span>
     </div>
+    <section class="panel hidden" id="panel-study-stage" aria-live="polite"></section>
     <div class="setup-grid">
       <section class="panel" id="panel-ranges">
         <h2><span class="setup-step">01</span> Ranges <button type="button" class="info-dot" aria-label="How range painting works" data-tip="Click or drag to paint hands at the brush weight; click a painted hand again to erase it. Diagonal = pocket pairs, above = suited, below = offsuit.">?</button></h2>
