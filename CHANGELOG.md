@@ -2,6 +2,10 @@
 
 What changed in GTOpen, newest first, in plain words. The version you are running shows at the right end of the app's top bar.
 
+## 1.19.1 - 2026-12-13
+
+- The **STUDY LAB** and **GTOPEN** buttons at the top are now links: Ctrl-click or middle-click one to open that part of the app in its own browser tab.
+
 ## 1.19.0 - 2026-12-03
 
 - The **Study Lab** is now a hand tracker. Upload your GGPoker hand histories (one file or a whole folder) and see every hand in a table you can sort and filter by date, position and pot type.

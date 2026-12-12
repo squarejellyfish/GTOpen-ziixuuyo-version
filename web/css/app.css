@@ -1749,7 +1749,7 @@ label.icm-rake-off input { opacity: .45; pointer-events: none; }
 .section-btn {
   font-family: var(--font-disp); font-weight: 700; font-size: 11px; letter-spacing: .14em;
   background: none; border: 1px solid transparent; color: var(--ink-dim);
-  padding: 5px 11px; cursor: pointer; border-radius: 3px;
+  padding: 5px 11px; cursor: pointer; border-radius: 3px; text-decoration: none;
 }
 .section-btn:hover { color: var(--ink); }
 .section-btn.active { color: #06130b; background: linear-gradient(180deg, #38cf78, #25a35a); border-color: #1d8147; }

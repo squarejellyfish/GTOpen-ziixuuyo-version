@@ -87,8 +87,15 @@ function showSection(sec) {
     showTab(nativeTab);
   }
 }
+// The section buttons are links, so each section can live in its own browser
+// tab (Ctrl/Shift/middle-click or "Open in new tab"). A plain click switches
+// in place.
 document.querySelectorAll('.section-btn').forEach(b =>
-  b.addEventListener('click', () => showSection(b.dataset.section)));
+  b.addEventListener('click', e => {
+    if (e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
+    e.preventDefault();
+    showSection(b.dataset.section);
+  }));
 
 const state = {
   built: false,

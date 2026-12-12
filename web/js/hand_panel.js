@@ -14,6 +14,9 @@ const tiles = (cs, cls) => (cs || []).map(c => tile(c, cls)).join('');
 const down = (cls = 'bcard mini') => facedownChip(cls).outerHTML;
 const stackBb = (c, bb) => `${+(c / bb).toFixed(1)} BB`;
 const STUDY_MSG = 'Study this spot is not supported yet. It needs a default preflop range for every position, and most hands are multiway.';
+/** The GTOpen address that studies this hand, or null while unsupported. It
+ *  opens in a new browser tab so the Study Lab stays where it was. */
+const studyUrl = () => null;
 
 export function tagSwatch(row, attrs = '') {
   const note = row.note ? `<i class="lab-tag-dot"></i>` : '';
@@ -106,7 +109,11 @@ export function initHandPanel({ toast, onNote, onStep, canStep, onClose }) {
     else if (what === 'note') onNote(row.id);
     else if (what === 'retry') load();
     else if (what === 'more') { noteOpen = !noteOpen; render(); }
-    else if (what === 'study') toast(STUDY_MSG);
+    else if (what === 'study') {
+      const url = studyUrl(row, detail);
+      if (url) window.open(url, '_blank', 'noopener');
+      else toast(STUDY_MSG);
+    }
     else if (what === 'replay' && detail) replay.open(detail, b);
   });
   aside.addEventListener('keydown', e => {
